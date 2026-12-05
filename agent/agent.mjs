@@ -31,6 +31,8 @@
  *   API_URL                   Flowsta API (manifest, DNA bundles, reports)         required
  *   CHANNEL                   manifest channel: stable | staging | proofpoll         default stable
  *   MANIFEST_SIGNER_DID       the Flowsta identity allowed to sign manifests        baked default
+ *                             (several, separated by commas)
+ *   MANIFEST_SIGNERS_NEEDED   how many of them must have signed                     1
  *   UPDATE_WINDOW             HH:MM-HH:MM, node-local (set TZ)                      default 03:00-05:00
  *   SECURITY_UPDATES_ANYTIME  1 = security advisories may act outside the window    default 1
  *   NODE_LABEL                name this node reports under                          default hostname
@@ -89,6 +91,10 @@ const cfg = {
   apiUrl: (env.API_URL || '').replace(/\/$/, ''),
   channel: env.CHANNEL || 'stable',
   signerDid: env.MANIFEST_SIGNER_DID || DEFAULT_SIGNER_DID,
+  // Several identities, separated by commas, and how many of them must
+  // have signed a manifest (one, unless set).
+  signerDids: (env.MANIFEST_SIGNER_DID || DEFAULT_SIGNER_DID).split(',').map((d) => d.trim()).filter(Boolean),
+  signersNeeded: Number(env.MANIFEST_SIGNERS_NEEDED || 1),
   window: parseWindow(env.UPDATE_WINDOW || '03:00-05:00'),
   securityAnytime: (env.SECURITY_UPDATES_ANYTIME ?? '1') !== '0',
   label: (env.NODE_LABEL || os.hostname()).toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'community-node',
@@ -148,7 +154,7 @@ async function fetchManifest() {
   const text = await res.text();
   let manifest;
   try { manifest = JSON.parse(text); } catch { throw new Error('manifest is not JSON'); }
-  const verdict = verifyManifest(manifest, { signerDid: cfg.signerDid, previousSequence: state.manifest_sequence, channel: cfg.channel });
+  const verdict = verifyManifest(manifest, { signerDids: cfg.signerDids, threshold: cfg.signersNeeded, previousSequence: state.manifest_sequence, channel: cfg.channel });
   if (!verdict.ok) {
     if (manifest?.sequence === state.manifest_sequence && state.manifest) { manifestEtag = res.headers.get('etag'); return null; }
     log(`manifest REFUSED: ${verdict.reason}`);

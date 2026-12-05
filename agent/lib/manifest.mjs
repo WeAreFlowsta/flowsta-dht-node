@@ -5,6 +5,14 @@
  *   - its sequence is higher than the one already applied (no replay),
  *   - it has the shape below.
  *
+ * More than one signer: everyone signs the same statement. The first
+ * signature is the `signature` member, as always; later ones are listed in
+ * `signature.also` as { signer, sig }. The agent counts every signature and
+ * accepts when at least `threshold` different trusted identities signed
+ * (one, unless the node is set to ask for more). The Rust crate
+ * flowsta-manifest applies the same rule; test/manifest-vectors.json holds
+ * manifests it signed, and both sides must accept them.
+ *
  * Statement signed (UTF-8, Ed25519 detached):
  *   flowsta-node-manifest:v1:<channel>:<sequence>:<sha256 hex of canonical JSON of the manifest without "signature">
  * The agent key inside the DID is a 39-byte Holochain AgentPubKey
@@ -18,6 +26,8 @@ import { memoryLimitsProblem } from './limits.mjs';
 import { carrierPolicyProblem } from './carrier.mjs';
 
 export const STATEMENT_PREFIX = 'flowsta-node-manifest:v1:';
+/** The most signatures read from one manifest. */
+export const MAX_SIGNATURES = 16;
 
 // Team Flowsta's identity (@weareflowsta). Changing it takes a new agent
 // image, which itself only arrives through a manifest this key signed.
@@ -104,6 +114,7 @@ export function validateShape(m) {
   }
   if (!m.signature || typeof m.signature !== 'object') return 'missing signature';
   if (typeof m.signature.signer !== 'string' || typeof m.signature.sig !== 'string') return 'bad signature fields';
+  if (m.signature.also !== undefined && (!Array.isArray(m.signature.also) || m.signature.also.length >= MAX_SIGNATURES)) return 'bad signature.also';
   return null;
 }
 
@@ -115,21 +126,51 @@ export function validateShape(m) {
  * stable must never move a production node; found 2026-10-25).
  * Returns { ok: true, manifest } or { ok: false, reason }.
  */
-export function verifyManifest(manifest, { signerDid, previousSequence = 0, channel }) {
+/** Every signature a manifest carries, the first one first. Entries without both fields are skipped. */
+export function signaturesOf(manifest) {
+  const first = manifest?.signature;
+  if (!first || typeof first !== 'object') return [];
+  const also = Array.isArray(first.also) ? first.also : [];
+  return [first, ...also]
+    .filter((e) => e && typeof e === 'object' && typeof e.signer === 'string' && typeof e.sig === 'string')
+    .map((e) => ({ signer: e.signer, sig: e.sig }));
+}
+
+/** True when `sig` (base64) is `signer`'s signature over `statement`. */
+export function signedBy(statement, signer, sig) {
+  const key = didToVerifyKey(signer);
+  if (!key) return false;
+  // Strict base64 of exactly 64 bytes, as the Rust side reads it.
+  if (!/^[A-Za-z0-9+/]{86}==$/.test(sig)) return false;
+  return verifyEd25519(statement, Buffer.from(sig, 'base64'), key);
+}
+
+/** The trusted identities whose signatures over `statement` verify, in the manifest's order, each once. */
+export function trustedSigners(manifest, statement, trusted) {
+  const found = [];
+  for (const { signer, sig } of signaturesOf(manifest)) {
+    if (trusted.includes(signer) && !found.includes(signer) && signedBy(statement, signer, sig)) found.push(signer);
+  }
+  return found;
+}
+
+export function verifyManifest(manifest, { signerDid, signerDids, threshold = 1, previousSequence = 0, channel }) {
   const shape = validateShape(manifest);
   if (shape) return { ok: false, reason: shape };
   if (channel !== undefined && manifest.channel !== channel) return { ok: false, reason: `manifest is for channel "${manifest.channel}"; this node is on "${channel}"` };
-  if (manifest.signature.signer !== signerDid) return { ok: false, reason: 'signer is not the trusted Flowsta identity' };
-  const key = didToVerifyKey(signerDid);
-  if (!key) return { ok: false, reason: 'trusted signer DID is malformed' };
-  let sig;
-  try { sig = Buffer.from(manifest.signature.sig, 'base64'); } catch { return { ok: false, reason: 'signature is not base64' }; }
-  if (sig.length !== 64) return { ok: false, reason: 'signature is not 64 bytes' };
+  const trusted = signerDids ?? (signerDid === undefined ? [] : [signerDid]);
+  if (!trusted.length || trusted.some((did) => !didToVerifyKey(did))) return { ok: false, reason: 'trusted signer DID is malformed' };
+  if (!Number.isInteger(threshold) || threshold < 1 || threshold > trusted.length) return { ok: false, reason: `a threshold of ${threshold} with ${trusted.length} trusted signers` };
   const statement = statementFor(manifest);
   if (manifest.signature.statement !== undefined && manifest.signature.statement !== statement) {
     return { ok: false, reason: 'statement does not match the body' };
   }
-  if (!verifyEd25519(statement, sig, key)) return { ok: false, reason: 'signature does not verify' };
+  const signers = trustedSigners(manifest, statement, trusted);
+  if (signers.length < threshold) {
+    if (threshold > 1) return { ok: false, reason: `signed by ${signers.length} of the trusted identities, ${threshold} needed` };
+    const named = signaturesOf(manifest).some((e) => trusted.includes(e.signer));
+    return { ok: false, reason: named ? 'signature does not verify' : 'signer is not the trusted Flowsta identity' };
+  }
   if (manifest.sequence <= previousSequence) return { ok: false, reason: `sequence ${manifest.sequence} is not newer than ${previousSequence}` };
-  return { ok: true, manifest };
+  return { ok: true, manifest, signers };
 }
