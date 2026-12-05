@@ -15,10 +15,9 @@
  * POST /api/v1/vault/node/manifest. The signature is the authorization: the
  * API verifies it again before storing, so no session or token is needed.
  *
- * One-time setup: the Vault signs only for linked apps. Register "Flowsta
- * Release Tool" at dev.flowsta.com, put its client id in
- * FLOWSTA_RELEASE_CLIENT_ID, and the first run links it (one approval in the
- * Vault). The tool's origin is http://localhost:7331.
+ * One-time setup: the Vault signs only for a program it is connected to.
+ * Install the flowsta tool and run `flowsta connect` (one approval in the
+ * Vault); see tools/flowsta-tool.mjs.
  *
  * The Vault signs through POST /sign-node-manifest (Vault 1.7.0+): it derives
  * the statement from the manifest itself and shows the channel, sequence,
@@ -35,7 +34,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { postToVault } from './vault-post.mjs';
+import { signWithVault } from './flowsta-tool.mjs';
 import { generateKeyPairSync, createPrivateKey, createPublicKey, sign as cryptoSign } from 'node:crypto';
 import { statementFor, verifyManifest, didToVerifyKey, DEFAULT_SIGNER_DID } from '../agent/lib/manifest.mjs';
 
@@ -87,8 +86,6 @@ if (!channel) { console.error('usage: sign-manifest.mjs <channel> [--sequence N]
 const localKeyFile = opt('local-key');
 if (localKeyFile && channel === 'stable') { console.error('the stable channel is signed by @weareflowsta in the Vault only; --local-key is refused'); process.exit(2); }
 const API = (opt('api', process.env.FLOWSTA_API_URL || 'https://auth-api.flowsta.com')).replace(/\/$/, '');
-const VAULT = (opt('vault', 'http://localhost:27777')).replace(/\/$/, '');
-const ORIGIN = 'http://localhost:7331';
 const local = localKeyFile ? localKey(localKeyFile) : null;
 const SIGNER_DID = local ? local.did : (process.env.MANIFEST_SIGNER_DID || DEFAULT_SIGNER_DID);
 const upload = !args.includes('--no-upload');
@@ -122,40 +119,13 @@ if (local) {
   console.log(`signing with the local key as ${SIGNER_DID} (${channel} channel)`);
   sigBytes = cryptoSign(null, Buffer.from(statement, 'utf8'), local.privateKey);
 } else {
-// The Vault signs for linked origins only. The tool's own app key is kept
-// between runs (a fresh key each run made every run a first run, and left a
-// new "Flowsta Release Tool" link in the Vault each time; found 2026-10-25).
-const status = await fetch(`${VAULT}/status`).then((r) => r.json()).catch(() => null);
-if (!status) throw new Error(`no Vault at ${VAULT}; open Flowsta Vault and unlock it`);
-if (!status.unlocked) throw new Error('the Vault is locked; unlock it first');
-const toolKeyFile = process.env.FLOWSTA_RELEASE_TOOL_KEY || path.join(process.env.HOME || '.', '.config', 'flowsta', 'release-tool.key');
-const toolKey = localKey(toolKeyFile);
-const appKey = toolKey.did.replace(/^did:flowsta:/, '');
-// The tool's client id, kept beside its key once known: a Vault that holds
-// links to several apps from this origin (another project's release tool on
-// the same computer) refuses a request that does not say which app it is.
-const clientIdFile = path.join(path.dirname(toolKeyFile), 'release-tool.client-id');
-const knownClientId = process.env.FLOWSTA_RELEASE_CLIENT_ID || (fs.existsSync(clientIdFile) ? fs.readFileSync(clientIdFile, 'utf8').trim() : '');
-if (process.env.FLOWSTA_RELEASE_CLIENT_ID) fs.writeFileSync(clientIdFile, process.env.FLOWSTA_RELEASE_CLIENT_ID + '\n', { mode: 0o600 });
-const named = knownClientId ? { client_id: knownClientId } : {};
-const linked = await fetch(`${VAULT}/link-status?app_agent_pub_key=${encodeURIComponent(appKey)}${knownClientId ? `&client_id=${encodeURIComponent(knownClientId)}` : ''}`, { headers: { Origin: ORIGIN } }).then((r) => r.json()).catch(() => ({ linked: false }));
-if (!linked.linked) {
-  const clientId = process.env.FLOWSTA_RELEASE_CLIENT_ID;
-  if (!clientId) throw new Error('first run: set FLOWSTA_RELEASE_CLIENT_ID (register "Flowsta Release Tool" at dev.flowsta.com)');
-  console.log('linking the release tool with the Vault (approve it there)...');
-  const r = await fetch(`${VAULT}/link-identity`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: ORIGIN }, body: JSON.stringify({ app_name: 'Flowsta Release Tool', client_id: clientId, app_agent_pub_key: appKey }) });
-  if (!r.ok) throw new Error(`link-identity refused: ${r.status} ${await r.text()}`);
-}
-
+// The Vault signs, asked through the flowsta tool (tools/flowsta-tool.mjs).
 console.log('asking the Vault to sign (approve it there within ten minutes; check the channel, sequence and digests against the lines above)...');
-const signRes = await postToVault(`${VAULT}/sign-node-manifest`, ORIGIN, { manifest, ...named });
-if (signRes.status === 403 && !knownClientId) { const t = await signRes.clone().text(); if (t.includes('app_ambiguous')) throw new Error('the Vault holds several apps from this origin: run once with FLOWSTA_RELEASE_CLIENT_ID set to the "Flowsta Release Tool" client id (dev.flowsta.com); it is remembered after that'); }
-if (!signRes.ok) throw new Error(`sign refused: ${signRes.status} ${await signRes.text()}`);
-const signed = await signRes.json();
+const signed = signWithVault(manifest, { vaultUrl: opt('vault') });
 // The Vault derived the statement itself; it must be the one computed here.
 if (signed.statement !== statement) throw new Error(`the Vault signed a different statement:\n  vault ${signed.statement}\n  here  ${statement}`);
-if (signed.signer_did && signed.signer_did !== SIGNER_DID) console.warn(`note: the Vault's identity is ${signed.signer_did}, expected ${SIGNER_DID}`);
-sigBytes = /^[0-9a-f]{128}$/i.test(signed.signature) ? Buffer.from(signed.signature, 'hex') : Buffer.from(signed.signature, 'base64');
+if (signed.signer !== SIGNER_DID) console.warn(`note: the Vault's identity is ${signed.signer}, expected ${SIGNER_DID}`);
+sigBytes = Buffer.from(signed.sig, 'base64');
 }
 if (sigBytes.length !== 64) throw new Error(`unexpected signature length ${sigBytes.length}`);
 manifest.signature = { signer: SIGNER_DID, sig: sigBytes.toString('base64'), statement };
