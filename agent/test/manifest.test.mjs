@@ -151,3 +151,93 @@ test('shape: a memory_limits block is checked; its lines must be generations of 
   assert.match(validateShape({ ...sampleManifest(), memory_limits: { 'europe-dht-2': { 'holochain-0.7': { memory_mb: 1, memory_swap_mb: 1 } } }, signature: sig }), /memory_mb/);
   assert.match(validateShape({ ...sampleManifest(), memory_limits: { 'europe-dht-2': { 'holochain-0.8': { memory_mb: 2600, memory_swap_mb: 3000 } } }, signature: sig }), /unknown generation/);
 });
+
+// ---- More than one signer -------------------------------------------------
+import { readFileSync } from 'node:fs';
+import { signaturesOf, signedBy, trustedSigners } from '../lib/manifest.mjs';
+
+const vectors = JSON.parse(readFileSync(new URL('./manifest-vectors.json', import.meta.url), 'utf8'));
+
+/** Sign with several people: the first in `signature`, the rest in `signature.also`. */
+function signedByAll(manifest, signers) {
+  const statement = statementFor(manifest);
+  const [first, ...rest] = signers;
+  const signature = { signer: first.did, sig: first.signStatement(statement), statement };
+  if (rest.length) signature.also = rest.map((s) => ({ signer: s.did, sig: s.signStatement(statement) }));
+  return { ...manifest, signature };
+}
+
+test('a manifest the Rust crate signed with two people is accepted here, and its statement is the same', () => {
+  const m = vectors.node_two;
+  assert.equal(statementFor(m), 'flowsta-node-manifest:v1:stable:7:0204db22b8317758961a97283e78c1ead35f742ae62c739f11cc6b2fe9168c13');
+  assert.equal(m.signature.statement, statementFor(m));
+  const two = verifyManifest(m, { signerDids: vectors.signers, threshold: 2 });
+  assert.equal(two.ok, true, two.reason);
+  assert.deepEqual(two.signers, vectors.signers);
+  // An agent from before reads the first signature only, and still accepts.
+  assert.equal(verifyManifest(m, { signerDid: vectors.signers[0] }).ok, true);
+  // The release vector's signatures are over the release statement the tools build.
+  const r = vectors.release_two;
+  assert.equal(r.signature.statement, 'flowsta-release-manifest:v1:com.solar.yourowai:stable:12:58363d398fa0463cbcb947af90a91756c1b0f59d66b476560b9a08a1c08794e8');
+  assert.deepEqual(trustedSigners(r, r.signature.statement, vectors.signers), vectors.signers);
+});
+
+test('two of three: any two pass, one does not', () => {
+  const [a, b, c] = [testSigner(), testSigner(), testSigner()];
+  const trusted = [a.did, b.did, c.did];
+  for (const pair of [[a, b], [b, c], [c, a]]) {
+    const v = verifyManifest(signedByAll(sampleManifest(), pair), { signerDids: trusted, threshold: 2 });
+    assert.equal(v.ok, true, v.reason);
+    assert.deepEqual(v.signers, pair.map((s) => s.did));
+  }
+  const one = verifyManifest(signedByAll(sampleManifest(), [b]), { signerDids: trusted, threshold: 2 });
+  assert.deepEqual([one.ok, one.reason], [false, 'signed by 1 of the trusted identities, 2 needed']);
+  assert.equal(verifyManifest(signedByAll(sampleManifest(), [b]), { signerDids: trusted }).ok, true);
+});
+
+test('the same person twice, a stranger and a bad signature count for nothing', () => {
+  const [a, b, stranger] = [testSigner(), testSigner(), testSigner()];
+  const trusted = [a.did, b.did];
+  const statement = statementFor(sampleManifest());
+  const twice = signedByAll(sampleManifest(), [a, a, a]);
+  assert.equal(verifyManifest(twice, { signerDids: trusted, threshold: 2 }).ok, false);
+  const withStranger = signedByAll(sampleManifest(), [a, stranger]);
+  assert.equal(verifyManifest(withStranger, { signerDids: trusted, threshold: 2 }).ok, false);
+  assert.equal(verifyManifest(withStranger, { signerDids: trusted }).ok, true);
+  const forged = signedByAll(sampleManifest(), [a]);
+  forged.signature.also = [{ signer: b.did, sig: stranger.signStatement(statement) }, { signer: b.did }, 'noise', { signer: b.did, sig: 'AAAA' }];
+  assert.equal(verifyManifest(forged, { signerDids: trusted, threshold: 2 }).ok, false);
+  assert.equal(signaturesOf(forged).length, 3);
+  assert.equal(signedBy(statement, a.did, forged.signature.sig), true);
+  assert.equal(signedBy(statement, a.did, ` ${forged.signature.sig}`), false, 'loose base64 is not read');
+});
+
+test('a trusted signer listed second is found, and a changed body fails for everyone', () => {
+  const [a, b] = [testSigner(), testSigner()];
+  const m = signedByAll(sampleManifest(), [a, b]);
+  assert.equal(verifyManifest(m, { signerDid: b.did }).ok, true);
+  const changed = { ...m, sequence: m.sequence + 1 };
+  assert.equal(verifyManifest(changed, { signerDids: [a.did, b.did] }).reason, 'statement does not match the body');
+  delete changed.signature.statement;
+  assert.equal(verifyManifest({ ...changed }, { signerDids: [a.did, b.did] }).reason, 'signature does not verify');
+});
+
+test('an agent set up wrongly refuses instead of passing', () => {
+  const a = testSigner();
+  const m = signedByAll(sampleManifest(), [a]);
+  assert.equal(verifyManifest(m, { signerDids: [] }).ok, false);
+  assert.equal(verifyManifest(m, {}).ok, false);
+  assert.equal(verifyManifest(m, { signerDids: [a.did], threshold: 0 }).ok, false);
+  assert.equal(verifyManifest(m, { signerDids: [a.did], threshold: 2 }).ok, false);
+  assert.equal(verifyManifest(m, { signerDids: [a.did], threshold: NaN }).ok, false);
+  assert.equal(verifyManifest(m, { signerDids: [a.did, 'did:flowsta:nonsense'] }).ok, false);
+});
+
+test('too many signatures, or a list that is not a list, is a malformed manifest', () => {
+  const a = testSigner();
+  const m = signedByAll(sampleManifest(), [a]);
+  m.signature.also = Array.from({ length: 16 }, () => ({ signer: a.did, sig: 'x' }));
+  assert.equal(verifyManifest(m, { signerDid: a.did }).reason, 'bad signature.also');
+  m.signature.also = 'everyone';
+  assert.equal(verifyManifest(m, { signerDid: a.did }).reason, 'bad signature.also');
+});
