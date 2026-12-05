@@ -23,20 +23,16 @@
 //   <app>: vault, proofpoll or yoai.
 //   --dry-run: print the manifest and its statement, sign nothing.
 //
-// The Vault signs for linked origins only: this tool uses the node manifest
-// tool's key and origin (~/.config/flowsta/release-tool.key,
-// http://localhost:7331), so one link serves both.
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, verify as cryptoVerify } from 'node:crypto';
+// The Vault signs only for a program it is connected to: install the flowsta
+// tool and run `flowsta connect` once (tools/flowsta-tool.mjs).
+import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { postToVault } from './vault-post.mjs';
+import { signWithVault } from './flowsta-tool.mjs';
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
-const require = createRequire(path.join(root, 'updater', 'package.json'));
-const { hashFrom32AndType, encodeHashToBase64, HoloHashType } = require('holochain-client-07');
 const { canonicalJson } = await import('../agent/lib/canonical.mjs');
 
 const APPS = {
@@ -72,7 +68,6 @@ const APPS = {
   },
 };
 const SIGNER_DID = process.env.RELEASE_MANIFEST_SIGNER_DID || 'did:flowsta:uhCAkWuA-Ehm9EVzcsPE2Wo_vpc9ImljHN8NMMEXpbtG5BdooOV9a';
-const ORIGIN = 'http://localhost:7331';
 const MAX_SEQUENCE_JUMP = 100;
 
 const args = process.argv.slice(2);
@@ -91,7 +86,6 @@ if (!tag.startsWith(cfg.tagPrefix)) throw new Error(`${appName} tags start with 
 const { name: NAME, app: APP, repo: REPO, betaTag: BETA_TAG, stableTag: STABLE_TAG, updatesTag: UPDATES_TAG, lines: LINES } = cfg;
 const dryRun = flag('dry-run');
 const upload = !flag('no-upload') && !dryRun;
-const VAULT = opt('vault', 'http://localhost:27777').replace(/\/$/, '');
 const configDir = path.join(os.homedir(), '.config', 'flowsta');
 
 // ---- GitHub ---------------------------------------------------------------
@@ -342,46 +336,15 @@ if (dryRun) {
   process.exit(0);
 }
 
-// ---- The Vault signs (linked origins only; the same tool key as the node manifests).
-const status = await fetch(`${VAULT}/status`).then((r) => r.json()).catch(() => null);
-if (!status) throw new Error(`no Vault at ${VAULT}; open Flowsta Vault and unlock it`);
-if (!status.unlocked) throw new Error('the Vault is locked; unlock it first');
-const toolKeyFile = process.env.FLOWSTA_RELEASE_TOOL_KEY || path.join(configDir, 'release-tool.key');
-const toolDid = (() => {
-  if (!fs.existsSync(toolKeyFile)) {
-    fs.mkdirSync(path.dirname(toolKeyFile), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(toolKeyFile, generateKeyPairSync('ed25519').privateKey.export({ format: 'pem', type: 'pkcs8' }), { mode: 0o600 });
-  }
-  const raw = createPublicKey(createPrivateKey(fs.readFileSync(toolKeyFile, 'utf8'))).export({ format: 'der', type: 'spki' }).subarray(-32);
-  return `did:flowsta:${encodeHashToBase64(hashFrom32AndType(raw, HoloHashType.Agent))}`;
-})();
-const appKey = toolDid.replace(/^did:flowsta:/, '');
-// The tool's client id, kept beside its key once known: a Vault that holds
-// links to several apps from this origin (another project's release tool on
-// the same computer) refuses a request that does not say which app it is.
-const clientIdFile = path.join(path.dirname(toolKeyFile), 'release-tool.client-id');
-const knownClientId = process.env.FLOWSTA_RELEASE_CLIENT_ID || (fs.existsSync(clientIdFile) ? fs.readFileSync(clientIdFile, 'utf8').trim() : '');
-if (process.env.FLOWSTA_RELEASE_CLIENT_ID) fs.writeFileSync(clientIdFile, process.env.FLOWSTA_RELEASE_CLIENT_ID + '\n', { mode: 0o600 });
-const named = knownClientId ? { client_id: knownClientId } : {};
-const linked = await fetch(`${VAULT}/link-status?app_agent_pub_key=${encodeURIComponent(appKey)}${knownClientId ? `&client_id=${encodeURIComponent(knownClientId)}` : ''}`, { headers: { Origin: ORIGIN } }).then((r) => r.json()).catch(() => ({ linked: false }));
-if (!linked.linked) {
-  const clientId = process.env.FLOWSTA_RELEASE_CLIENT_ID;
-  if (!clientId) throw new Error('first run: set FLOWSTA_RELEASE_CLIENT_ID (the "Flowsta Release Tool" app at dev.flowsta.com)');
-  console.log('linking the release tool with the Vault (approve it there)...');
-  const r = await fetch(`${VAULT}/link-identity`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: ORIGIN }, body: JSON.stringify({ app_name: 'Flowsta Release Tool', client_id: clientId, app_agent_pub_key: appKey }) });
-  if (!r.ok) throw new Error(`link-identity refused: ${r.status} ${await r.text()}`);
-}
+// ---- The Vault signs, asked through the flowsta tool (tools/flowsta-tool.mjs).
 console.log('asking the Vault to sign (approve it there within ten minutes; check the version, channel and hashes against the lines above)...');
-const signRes = await postToVault(`${VAULT}/sign-release-manifest`, ORIGIN, { manifest, ...named });
-if (signRes.status === 403 && !knownClientId) { const t = await signRes.clone().text(); if (t.includes('app_ambiguous')) throw new Error('the Vault holds several apps from this origin: run once with FLOWSTA_RELEASE_CLIENT_ID set to the "Flowsta Release Tool" client id (dev.flowsta.com); it is remembered after that'); }
-if (!signRes.ok) throw new Error(`sign refused: ${signRes.status} ${await signRes.text()}`);
-const signed = await signRes.json();
+const signed = signWithVault(manifest, { vaultUrl: opt('vault') });
 if (signed.statement !== statement) throw new Error(`the Vault signed a different statement:\n  vault ${signed.statement}\n  here  ${statement}`);
-const sig = Buffer.from(signed.signature, 'base64');
+const sig = Buffer.from(signed.sig, 'base64');
 const raw = Buffer.from(SIGNER_DID.replace(/^did:flowsta:u/, ''), 'base64url').subarray(3, 35);
 const key = createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), raw]), format: 'der', type: 'spki' });
 if (sig.length !== 64 || !cryptoVerify(null, Buffer.from(statement, 'utf8'), key, sig)) {
-  throw new Error(`the signature does not verify as ${SIGNER_DID}: is the Vault signed in as @weareflowsta? (it signed as ${signed.signer_did})`);
+  throw new Error(`the signature does not verify as ${SIGNER_DID}: is the Vault signed in as @weareflowsta? (it signed as ${signed.signer})`);
 }
 manifest.signature = { signer: SIGNER_DID, sig: sig.toString('base64'), statement };
 const body = JSON.stringify(manifest, null, 2) + '\n';
