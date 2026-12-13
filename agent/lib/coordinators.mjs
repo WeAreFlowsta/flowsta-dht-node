@@ -94,7 +94,8 @@ export async function refreshCoordinators(admin, dnas, { known = {}, happsDir = 
         const installed = (await admin.getDnaDefinition(cell)).integrity_zomes || [];
         const same = installed.length === rules.length && installed.every(([name, def]) => {
           const rule = rules.find((r) => r.name === name);
-          return rule?.wasm && sameCore(def?.wasm_hash, hash32(rule.wasm));
+          // The conductor answers `{ Wasm: { wasm_hash } }`; the client's types say `{ wasm_hash }`. Either is read.
+          return rule?.wasm && sameCore(def?.Wasm?.wasm_hash || def?.wasm_hash, hash32(rule.wasm));
         });
         if (!same) throw new Error(`the bundle's rules are not those of the installed ${role}`);
         cells.push({ cell, bundle });
