@@ -92,8 +92,9 @@
           "app_id": "flowsta_signing_v1_7",
           "type": "signing",
           "version": "1.7",
-          "sha256": "42aa86268ad33f2bde0fe55835e3fff06285954dee3bf167accec03517efdf74",
-          "url": "https://auth-api-staging.flowsta.com/api/v1/vault/node/dna-bundle/signing/1.7"
+          "sha256": "cb513577fc91e2ec3b16039f49772ccdf8fa171a7a83eb2d0fcd2846b1b848c8",
+          "url": "https://auth-api-staging.flowsta.com/api/v1/vault/node/dna-bundle/signing/1.7",
+          "coordinator": 2
         },
         {
           "app_id": "flowsta_identity_v1_6",
@@ -106,7 +107,7 @@
     }
   ],
   "agent": {
-    "image": "us-docker.pkg.dev/flowsta-475001/public/flowsta-dht-node@sha256:de8206032fa51376a9c97b084fa18481609b1fdb8da82c87c1980f473026ce4c"
+    "image": "us-docker.pkg.dev/flowsta-475001/public/flowsta-dht-node@sha256:3acd7ddb5f7fcd914270bb757c730975d98f49bc912cb54c18e089d5691a33f5"
   },
   "advisories": [
     {
