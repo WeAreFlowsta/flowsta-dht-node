@@ -26,7 +26,7 @@ export function downloadRefusal(url, allowedHost) {
  * (found 2026-10-25). The sha256 check after the download is what proves
  * the bytes; this only bounds the attempt.
  */
-async function download(url, dest, { allowedHost, maxBytes = MAX_BUNDLE_BYTES, timeoutMs = 10 * 60 * 1000 } = {}) {
+export async function download(url, dest, { allowedHost, maxBytes = MAX_BUNDLE_BYTES, timeoutMs = 10 * 60 * 1000 } = {}) {
   const refusal = downloadRefusal(url, allowedHost);
   if (refusal) throw new Error(refusal);
   const res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });

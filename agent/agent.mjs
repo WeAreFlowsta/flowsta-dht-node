@@ -71,7 +71,10 @@ import { parseWindow, inWindow } from './lib/window.mjs';
 import { renderConductorConfig, carryOverFromConfig } from './lib/conductor-config.mjs';
 import { tarOfFile, filesOfTar } from './lib/tar.mjs';
 import { loadState, saveState, remember } from './lib/state.mjs';
-import { reconcileDnas } from './lib/dnas.mjs';
+import { reconcileDnas, appIdKey } from './lib/dnas.mjs';
+import { openHolding, HOLD_EVERY_MS } from './lib/hold-loop.mjs';
+import { newHolder } from './lib/holder.mjs';
+import { refreshCoordinators } from './lib/coordinators.mjs';
 import { verifyConductor, connectAdmin, isRunning } from './lib/verify.mjs';
 import { probeConductor } from '../updater/network-probe.mjs';
 import { putErrors, registrationVerdict } from './lib/registration.mjs';
@@ -115,6 +118,9 @@ const cfg = {
   conductorEnv: parseConductorEnv(env.CONDUCTOR_ENV),
   conductorEnvFor: (env.CONDUCTOR_ENV_FOR || 'holochain-0.7').split(',').map((s) => s.trim()).filter(Boolean),
   carrierBin: env.CARRIER_BIN || '/app/bin/proofpoll-carrier',
+  // Holding: off unless asked for. The app whose records this node gives
+  // its word on, when anyone on that network asks it to.
+  holdApp: env.HOLD_ASKS === '1' ? (env.HOLD_APP_ID || 'flowsta_signing_v1_7') : null,
 };
 if (!cfg.apiUrl) { console.error('API_URL is required'); process.exit(1); }
 // The manifest is safe over http (it is signed); the node secret is not.
@@ -542,6 +548,15 @@ async function upkeep(desired, observed) {
       if (r.installed.length) { remember(state, { event: 'dnas_installed', generation: gen.id, apps: r.installed }); persist(); }
       if (r.enabled.length) { remember(state, { event: 'dnas_enabled', generation: gen.id, apps: r.enabled }); persist(); }
       for (const f of r.failed) log(`${gen.id}: DNA ${f.app_id} not installed: ${f.reason}`);
+      // An app installed from the manifest's bundle has that bundle's
+      // coordinator; one installed earlier takes a newer revision here.
+      const mine = (state.generations[gen.id] ||= {});
+      const revisions = (mine.coordinators ||= {});
+      for (const id of r.installed) { const d = dnas.find((x) => x.app_id === id); if (d?.coordinator) revisions[id] = d.coordinator; }
+      const co = await refreshCoordinators(admin, dnas, { known: revisions, happsDir: cfg.happsDir, downloadDir: `/tmp/flowsta-agent-coordinators-${gen.id}`, allowedHost: apiHost, log });
+      for (const a of co.applied) { revisions[a.app_id] = a.coordinator; remember(state, { event: 'coordinator_applied', generation: gen.id, app: a.app_id, coordinator: a.coordinator }); }
+      for (const f of co.failed) log(`${gen.id}: coordinator for ${f.app_id} not applied: ${f.reason}`);
+      if (r.installed.length || co.applied.length) persist();
       for (const id of r.elsewhere) {
         const seen = (state.generations[gen.id] ||= {}).elsewhere ||= [];
         if (!seen.includes(id)) { seen.push(id); log(`${gen.id}: DNA ${id} already runs under another app id; left as it is`); persist(); }
@@ -712,6 +727,58 @@ async function limitsWatch(manifest, desired, observed) {
 }
 
 /** A conductor container's swap (cgroup v2), read inside it; null when unreadable. */
+// ── holding what this node is asked to (lib/holder.mjs, lib/hold-loop.mjs) ───
+
+/** Per generation, kept across ticks: what waits (it outlives a dropped connection) and the open connection. */
+const holdings = new Map();
+/** A conductor that cannot hold yet is asked again this often, not every tick. */
+const HOLD_RETRY_MS = 30 * 60 * 1000;
+
+async function holdWatch(desired, observed) {
+  if (!cfg.holdApp) return;
+  // A generation the manifest no longer lists takes its connection and its queue with it.
+  for (const [id, gone] of holdings) {
+    if (desired.generations.some((g) => g.id === id)) continue;
+    if (gone.holding) await gone.holding.close().catch(() => {});
+    holdings.delete(id);
+  }
+  for (const gen of desired.generations) {
+    const serves = gen.state === 'serving' && (gen.dnas || []).some((d) => appIdKey(d.app_id) === appIdKey(cfg.holdApp));
+    const running = observed.managed.some((x) => x.labels[GENERATION_LABEL] === gen.id && x.running);
+    let mine = holdings.get(gen.id);
+    if (!serves || !running) {
+      if (mine?.holding) { await mine.holding.close(); mine.holding = null; }
+      continue;
+    }
+    if (!mine) { mine = { holder: newHolder(), holding: null, lastRound: Date.now(), retryAt: 0, waits: null }; holdings.set(gen.id, mine); }
+    try {
+      if (!mine.holding) {
+        if (Date.now() < mine.retryAt) continue;
+        const holding = await openHolding({ adminUrl: `ws://localhost:${gen.adminPort}`, holochain: gen.holochain, appId: cfg.holdApp, holder: mine.holder, log });
+        if (!holding.ready) {
+          mine.retryAt = Date.now() + HOLD_RETRY_MS;
+          if (mine.waits !== holding.reason) { mine.waits = holding.reason; log(`${gen.id}: not holding yet: ${holding.reason}`); }
+          continue;
+        }
+        if (holding.grantedNow) { remember(state, { event: 'hold_opened', generation: gen.id, app: cfg.holdApp }); persist(); }
+        mine.waits = null;
+        log(`${gen.id}: holding what it is asked on ${cfg.holdApp}`);
+        mine.holding = holding;
+      }
+      // A conductor that restarted between ticks took the connection with it, and a
+      // dead connection hears no asks: this call is what notices.
+      await mine.holding.alive();
+      if (Date.now() - mine.lastRound >= HOLD_EVERY_MS) {
+        mine.lastRound = Date.now();
+        await mine.holding.round();
+      }
+    } catch (e) {
+      log(`${gen.id}: holding stopped (${e.message}); it opens again`);
+      if (mine.holding) { await mine.holding.close().catch(() => {}); mine.holding = null; }
+    }
+  }
+}
+
 async function containerSwap(id) {
   try {
     const r = await docker.exec(id, ['cat', '/sys/fs/cgroup/memory.swap.current'], { timeoutMs: 15000 });
@@ -922,6 +989,7 @@ async function tick() {
     await memoryWatch(manifest, desired, after);
     await limitsWatch(manifest, desired, after);
     await carrierWatch(manifest, desired, after, results.length > 0);
+    await holdWatch(desired, after);
     if (isWindow && !waiting.length && retiredPrevious) await pruneImages(manifest);
     if (Date.now() - lastReportAt >= cfg.reportMs) { await report(desired, after); lastReportAt = Date.now(); }
     current = { manifest, actions: results, waiting, lastTick: new Date().toISOString(), lastError: null };
