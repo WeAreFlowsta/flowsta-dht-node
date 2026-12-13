@@ -110,11 +110,12 @@ export async function openHolding({ adminUrl, holochain, appId, holder, log = co
       async alive() { await app.appInfo(); },
       /** One round: hold what is here of what was asked. Returns how many were held. */
       async round() {
-        const records = nextRound(holder, now());
+        const began = now();
+        const records = nextRound(holder, began);
         if (records.length === 0) return 0;
         const held = await app.callZome({ cell_id: cellId, zome_name: ZOME, fn_name: 'hold_those_here', payload: records }, 5 * 60 * 1000);
         const here = (held?.[1] || []).map((r) => Uint8Array.from(r));
-        markRound(holder, records, here, now());
+        markRound(holder, records, here, began);
         log(`  held ${here.length} of ${records.length} asked (${waitingCount(holder)} still waiting)`);
         return here.length;
       },

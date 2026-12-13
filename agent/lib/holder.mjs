@@ -21,13 +21,13 @@ export const ASK_MAX = 64;
 export const ROUND_MAX = 512;
 /** The most records waiting for one asker; its oldest give way. */
 export const PER_ASKER_MAX = 128;
-/** The most askers with records waiting; the one who has waited longest gives way to a new one. */
+/** The most askers with records waiting; one picked by chance gives way to a new one. */
 export const ASKERS_MAX = 2048;
-/** The most records waiting over all askers; the asker who has waited longest gives way. */
+/** The most records waiting over all askers; askers picked by chance give way. */
 export const WAITING_MAX = 16384;
 /** A record asked for and still not here after this long is let go. */
 export const WAIT_MS = 60 * 60 * 1000;
-/** A record that was not here waits this long before its next turn, doubling each time. */
+/** A record that was not here sits out this long (one round), then twice, then four times. */
 export const MISS_MS = 10 * 60 * 1000;
 /** How many records already held are remembered, so an ask repeated is not held twice. */
 export const HELD_REMEMBERED = 20000;
@@ -75,7 +75,7 @@ export function newHolder() {
 }
 
 /** Takes an ask from `from` (text naming the asker). True when anything was added. */
-export function ask(holder, from, records, now) {
+export function ask(holder, from, records, now, random = Math.random) {
   const mine = holder.waiting.get(from) || new Map();
   let added = false;
   for (const record of records) {
@@ -89,12 +89,14 @@ export function ask(holder, from, records, now) {
   while (mine.size > PER_ASKER_MAX) mine.delete(mine.keys().next().value);
   if (!mine.size) return false;
   holder.waiting.set(from, mine);
-  // Room is made by whoever has waited longest, never by turning the newest away:
-  // someone who still wants a record asks again, and a flood cannot hold the door shut.
-  while (holder.waiting.size > ASKERS_MAX || waitingCount(holder) > WAITING_MAX) {
-    const oldest = holder.waiting.keys().next().value;
-    if (oldest === from && holder.waiting.size === 1) break;
-    holder.waiting.delete(oldest);
+  // Room is made by an asker picked by chance, never the one who just asked.
+  // Turning the newest away would let a flood hold the door shut; letting the
+  // longest waiting go would let a flood push everyone out in order. By chance,
+  // someone who asks again each minute is still more likely here than not
+  // unless the flood is very fast, and a flood only ever delays.
+  while (holder.waiting.size > 1 && (holder.waiting.size > ASKERS_MAX || waitingCount(holder) > WAITING_MAX)) {
+    const others = [...holder.waiting.keys()].filter((asker) => asker !== from);
+    holder.waiting.delete(others[Math.floor(random() * others.length)]);
   }
   return added && holder.waiting.has(from);
 }
@@ -135,7 +137,7 @@ export function nextRound(holder, now) {
 /**
  * After a round: of the records `asked`, those in `here` are held and
  * nobody waits for them any more; the rest were not here, and each sits
- * out longer every time it is missed.
+ * out one round, then two, then four. `now` is when the round began.
  */
 export function markRound(holder, asked, here, now) {
   const held = new Set(here.map(keyOf));
@@ -148,7 +150,8 @@ export function markRound(holder, asked, here, now) {
   for (const [from, mine] of holder.waiting) {
     for (const [key, entry] of mine) {
       if (held.has(key)) mine.delete(key);
-      else if (missed.has(key)) { entry.misses += 1; entry.notBefore = now + MISS_MS * 2 ** Math.min(entry.misses - 1, 3); }
+      // Only an entry that had its turn this round missed; one that was sitting out did not.
+      else if (missed.has(key) && entry.notBefore <= now) { entry.misses += 1; entry.notBefore = now + MISS_MS * 2 ** Math.min(entry.misses - 1, 2) - 60000; }
     }
     if (!mine.size) holder.waiting.delete(from);
   }

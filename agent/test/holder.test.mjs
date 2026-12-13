@@ -34,7 +34,7 @@ test('each record goes into a round once, and leaves when it is held', () => {
   // The node had only the first two: the third sits out, then has its turn again.
   markRound(holder, first, [record(1), record(2)], 3);
   assert.deepEqual(nextRound(holder, 4), [], 'not here a moment ago: it sits out');
-  assert.deepEqual(keys(nextRound(holder, 3 + MISS_MS)), keys([record(3)]));
+  assert.deepEqual(keys(nextRound(holder, 3 + MISS_MS - 60000)), keys([record(3)]), 'the round after next at the latest');
   assert.equal(ask(holder, 'c', [record(1)], 5), false, 'held already: not held twice');
   assert.equal(ask(holder, 'c', [record(1)], 3 + HOLD_AGAIN_MS), true, 'held long ago: held again, so its word can be found');
   markRound(holder, [record(3), record(1)], [record(3), record(1)], 3 + HOLD_AGAIN_MS);
@@ -73,17 +73,23 @@ test('many askers naming records that are nowhere cannot keep an honest one out'
   assert.ok(!one.has(keyOf(record(ROUND_MAX + 5))) && two.has(keyOf(record(ROUND_MAX + 5))), 'left out of one round, in the next');
 });
 
-test('room is made by whoever waited longest, and what waited too long is let go', () => {
+test('room is made by an asker picked by chance, never the one who just asked, and what waited too long is let go', () => {
   const holder = newHolder();
   for (let n = 0; n < ASKERS_MAX; n += 1) ask(holder, `asker-${n}`, [record(n)], 0);
-  assert.equal(ask(holder, 'one-more', [record(999999)], 0), true, 'a new asker is never turned away');
+  assert.equal(ask(holder, 'one-more', [record(999999)], 0, () => 0.5), true, 'a new asker is never turned away');
   assert.equal(holder.waiting.size, ASKERS_MAX);
-  assert.ok(!holder.waiting.has('asker-0') && holder.waiting.has('one-more'), 'the one who waited longest gave way');
-  // Over all askers the records are capped too.
+  assert.ok(holder.waiting.has('one-more') && holder.waiting.has('asker-0') && !holder.waiting.has(`asker-${ASKERS_MAX / 2}`), 'one picked by chance gave way');
+  // Over all askers the records are capped too, and whoever asked last is still there.
   const full = newHolder();
-  for (let n = 0; n < 200; n += 1) ask(full, `big-${n}`, Array.from({ length: ASK_MAX }, (_, i) => record(n * 1000 + i)), 0), ask(full, `big-${n}`, Array.from({ length: ASK_MAX }, (_, i) => record(n * 1000 + 100 + i)), 0);
+  for (let n = 0; n < 200; n += 1) for (const base of [0, 100]) ask(full, `big-${n}`, Array.from({ length: ASK_MAX }, (_, i) => record(n * 1000 + base + i)), 0);
   assert.ok(waitingCount(full) <= WAITING_MAX);
   assert.ok(full.waiting.has('big-199'));
+  // A record that sat out a round is not counted as missed again by a round it was not in.
+  const sits = newHolder();
+  ask(sits, 'a', [record(1)], 0);
+  markRound(sits, nextRound(sits, 0), [], 0);
+  markRound(sits, [record(1)], [], 1);
+  assert.equal(sits.waiting.get('a').get(keyOf(record(1))).misses, 1);
   assert.equal(nextRound(holder, WAIT_MS + 1).length, 0, 'never arrived here in an hour: let go');
   assert.equal(waitingCount(holder), 0);
 });

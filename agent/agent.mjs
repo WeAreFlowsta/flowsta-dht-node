@@ -736,6 +736,12 @@ const HOLD_RETRY_MS = 30 * 60 * 1000;
 
 async function holdWatch(desired, observed) {
   if (!cfg.holdApp) return;
+  // A generation the manifest no longer lists takes its connection and its queue with it.
+  for (const [id, gone] of holdings) {
+    if (desired.generations.some((g) => g.id === id)) continue;
+    if (gone.holding) await gone.holding.close().catch(() => {});
+    holdings.delete(id);
+  }
   for (const gen of desired.generations) {
     const serves = gen.state === 'serving' && (gen.dnas || []).some((d) => appIdKey(d.app_id) === appIdKey(cfg.holdApp));
     const running = observed.managed.some((x) => x.labels[GENERATION_LABEL] === gen.id && x.running);
