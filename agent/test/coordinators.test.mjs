@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { coordinatorsOf, refreshCoordinators } from '../lib/coordinators.mjs';
+import crypto from 'node:crypto';
 import { sha256 } from '../lib/dnas.mjs';
 import { validateShape } from '../lib/manifest.mjs';
 
@@ -14,6 +15,9 @@ const pack = (value) => zlib.gzipSync(Buffer.from(JSON.stringify(value, (_, v) =
 const decode = (bytes) => JSON.parse(Buffer.from(bytes).toString('utf8'), (_, v) => (v && typeof v === 'object' && typeof v.bytes === 'string' && Object.keys(v).length === 1 ? Uint8Array.from(Buffer.from(v.bytes, 'base64')) : v));
 
 const wasm = Uint8Array.from([0, 97, 115, 109, 9]);
+// Stands in for the conductor's wasm hash (these tests need nothing installed): 32 bytes after a 3-byte prefix.
+const hash32 = (bytes) => Uint8Array.from(crypto.createHash('sha256').update(bytes).digest());
+const wasmHash = (bytes) => Uint8Array.from([132, 42, 36, ...hash32(bytes), 0, 0, 0, 0]);
 const dna = pack({
   manifest: { name: 'signing', integrity: { zomes: [{ name: 'signing_integrity', path: 'i.wasm' }] }, coordinator: { zomes: [{ name: 'signing', path: 'c.wasm', dependencies: [{ name: 'signing_integrity' }] }] } },
   resources: { 'i.wasm': Uint8Array.from([1]), 'c.wasm': wasm },
@@ -33,13 +37,15 @@ test('a newer revision is applied once, to the installed app, from a bundle that
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coordinators-'));
   fs.writeFileSync(path.join(dir, 'flowsta_signing_v1_7_happ.happ'), happ);
   const calls = [];
+  let rules = Uint8Array.from([1]);
   const cell = ['dna', 'agent'];
   const admin = {
     listApps: async () => [{ installed_app_id: 'flowsta_signing_v1_7', cell_info: { signing_role: [{ type: 'provisioned', value: { cell_id: cell } }] } }],
     updateCoordinators: async (request) => { calls.push(request); },
+    getDnaDefinition: async () => ({ integrity_zomes: [['signing_integrity', { wasm_hash: wasmHash(rules) }]] }),
   };
   const entry = { app_id: 'flowsta_signing_v1_7', sha256: sha256(happ), url: 'https://example.invalid/x', coordinator: 2 };
-  const options = { happsDir: dir, downloadDir: path.join(dir, 'dl'), decode, log: () => {} };
+  const options = { happsDir: dir, downloadDir: path.join(dir, 'dl'), decode, hash32, log: () => {} };
 
   let r = await refreshCoordinators(admin, [entry], { ...options, known: { flowsta_signing_v1_7: 2 } });
   assert.deepEqual([r.applied, r.failed, calls.length], [[], [], 0], 'this node has that revision');
@@ -55,8 +61,17 @@ test('a newer revision is applied once, to the installed app, from a bundle that
   assert.equal(calls[0].source.type, 'bundle');
   assert.deepEqual(Object.keys(calls[0].source.value.resources), ['c.wasm']);
 
+  // A bundle built on other rules than the installed cell's is never applied, and is not tried again at once.
+  rules = Uint8Array.from([2]);
+  r = await refreshCoordinators(admin, [{ ...entry, coordinator: 3 }], { ...options, known: { flowsta_signing_v1_7: 2 }, now: 1000 });
+  assert.match(r.failed[0].reason, /rules are not those of the installed/);
+  assert.equal(calls.length, 1);
+  r = await refreshCoordinators(admin, [{ ...entry, coordinator: 3 }], { ...options, known: { flowsta_signing_v1_7: 2 }, now: 2000 });
+  assert.deepEqual([r.applied, r.failed], [[], []], 'waits an hour before another try');
+  rules = Uint8Array.from([1]);
+
   // A bundle that is not the manifest's is never applied (the download is refused: not the API's host).
-  r = await refreshCoordinators(admin, [{ ...entry, sha256: 'a'.repeat(64) }], { ...options, allowedHost: 'auth-api.flowsta.com' });
+  r = await refreshCoordinators(admin, [{ ...entry, sha256: 'a'.repeat(64) }], { ...options, allowedHost: 'auth-api.flowsta.com', now: 5000 });
   assert.equal(r.applied.length, 0);
   assert.equal(r.failed.length, 1);
   assert.equal(calls.length, 1);

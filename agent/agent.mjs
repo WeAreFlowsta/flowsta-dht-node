@@ -73,6 +73,7 @@ import { tarOfFile, filesOfTar } from './lib/tar.mjs';
 import { loadState, saveState, remember } from './lib/state.mjs';
 import { reconcileDnas, appIdKey } from './lib/dnas.mjs';
 import { openHolding, HOLD_EVERY_MS } from './lib/hold-loop.mjs';
+import { newHolder } from './lib/holder.mjs';
 import { refreshCoordinators } from './lib/coordinators.mjs';
 import { verifyConductor, connectAdmin, isRunning } from './lib/verify.mjs';
 import { probeConductor } from '../updater/network-probe.mjs';
@@ -728,42 +729,46 @@ async function limitsWatch(manifest, desired, observed) {
 /** A conductor container's swap (cgroup v2), read inside it; null when unreadable. */
 // ── holding what this node is asked to (lib/holder.mjs, lib/hold-loop.mjs) ───
 
-/** One open holding per generation, kept across ticks. */
+/** Per generation, kept across ticks: what waits (it outlives a dropped connection) and the open connection. */
 const holdings = new Map();
+/** A conductor that cannot hold yet is asked again this often, not every tick. */
+const HOLD_RETRY_MS = 30 * 60 * 1000;
 
 async function holdWatch(desired, observed) {
   if (!cfg.holdApp) return;
   for (const gen of desired.generations) {
     const serves = gen.state === 'serving' && (gen.dnas || []).some((d) => appIdKey(d.app_id) === appIdKey(cfg.holdApp));
     const running = observed.managed.some((x) => x.labels[GENERATION_LABEL] === gen.id && x.running);
-    let open = holdings.get(gen.id);
+    let mine = holdings.get(gen.id);
     if (!serves || !running) {
-      if (open) { await open.holding.close(); holdings.delete(gen.id); }
+      if (mine?.holding) { await mine.holding.close(); mine.holding = null; }
       continue;
     }
+    if (!mine) { mine = { holder: newHolder(), holding: null, lastRound: Date.now(), retryAt: 0, waits: null }; holdings.set(gen.id, mine); }
     try {
-      if (!open) {
-        const mine = (state.generations[gen.id] ||= {});
-        const holding = await openHolding({ adminUrl: `ws://localhost:${gen.adminPort}`, holochain: gen.holochain, appId: cfg.holdApp, granted: mine.hold_granted === cfg.holdApp, log });
+      if (!mine.holding) {
+        if (Date.now() < mine.retryAt) continue;
+        const holding = await openHolding({ adminUrl: `ws://localhost:${gen.adminPort}`, holochain: gen.holochain, appId: cfg.holdApp, holder: mine.holder, log });
         if (!holding.ready) {
-          if (mine.hold_waits !== holding.reason) { mine.hold_waits = holding.reason; log(`${gen.id}: not holding yet: ${holding.reason}`); persist(); }
+          mine.retryAt = Date.now() + HOLD_RETRY_MS;
+          if (mine.waits !== holding.reason) { mine.waits = holding.reason; log(`${gen.id}: not holding yet: ${holding.reason}`); }
           continue;
         }
-        if (holding.grantedNow) { mine.hold_granted = cfg.holdApp; remember(state, { event: 'hold_opened', generation: gen.id, app: cfg.holdApp }); }
-        delete mine.hold_waits;
-        persist();
+        if (holding.grantedNow) { remember(state, { event: 'hold_opened', generation: gen.id, app: cfg.holdApp }); persist(); }
+        mine.waits = null;
         log(`${gen.id}: holding what it is asked on ${cfg.holdApp}`);
-        open = { holding, lastRound: Date.now() };
-        holdings.set(gen.id, open);
+        mine.holding = holding;
       }
-      if (Date.now() - open.lastRound >= HOLD_EVERY_MS) {
-        open.lastRound = Date.now();
-        await open.holding.round();
+      // A conductor that restarted between ticks took the connection with it, and a
+      // dead connection hears no asks: this call is what notices.
+      await mine.holding.alive();
+      if (Date.now() - mine.lastRound >= HOLD_EVERY_MS) {
+        mine.lastRound = Date.now();
+        await mine.holding.round();
       }
     } catch (e) {
-      // A conductor that went away takes its connection with it: open again next tick.
       log(`${gen.id}: holding stopped (${e.message}); it opens again`);
-      if (open) { await open.holding.close().catch(() => {}); holdings.delete(gen.id); }
+      if (mine.holding) { await mine.holding.close().catch(() => {}); mine.holding = null; }
     }
   }
 }

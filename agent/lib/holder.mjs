@@ -20,13 +20,19 @@ export const ASK_MAX = 64;
 /** The most records one round holds (the network's own limit for one record). */
 export const ROUND_MAX = 512;
 /** The most records waiting for one asker; its oldest give way. */
-export const PER_ASKER_MAX = 256;
-/** The most askers with records waiting; a new one is turned away until there is room. */
+export const PER_ASKER_MAX = 128;
+/** The most askers with records waiting; the one who has waited longest gives way to a new one. */
 export const ASKERS_MAX = 2048;
+/** The most records waiting over all askers; the asker who has waited longest gives way. */
+export const WAITING_MAX = 16384;
 /** A record asked for and still not here after this long is let go. */
 export const WAIT_MS = 60 * 60 * 1000;
+/** A record that was not here waits this long before its next turn, doubling each time. */
+export const MISS_MS = 10 * 60 * 1000;
 /** How many records already held are remembered, so an ask repeated is not held twice. */
 export const HELD_REMEMBERED = 20000;
+/** A record held this long ago is held again when asked: its first word may be too far back on the chain to find. */
+export const HOLD_AGAIN_MS = 6 * 60 * 60 * 1000;
 
 /** A record's hash as bytes, as text to compare by; null when it is not one. */
 export function keyOf(record) {
@@ -63,32 +69,41 @@ export function readAsk(bytes) {
 }
 
 export function newHolder() {
-  // waiting: asker (text) -> Map(record key -> { record, since }), oldest first.
-  return { waiting: new Map(), held: new Set() };
+  // waiting: asker (text) -> Map(record key -> { record, since, notBefore, misses }), oldest first.
+  // held: record key -> when. turn: where the next round starts among the askers.
+  return { waiting: new Map(), held: new Map(), turn: 0 };
 }
 
 /** Takes an ask from `from` (text naming the asker). True when anything was added. */
 export function ask(holder, from, records, now) {
-  let mine = holder.waiting.get(from);
-  if (!mine) {
-    if (holder.waiting.size >= ASKERS_MAX) return false;
-    mine = new Map();
-  }
+  const mine = holder.waiting.get(from) || new Map();
   let added = false;
   for (const record of records) {
     const key = keyOf(record);
-    if (key === null || holder.held.has(key) || mine.has(key)) continue;
-    mine.set(key, { record, since: now });
+    if (key === null || mine.has(key)) continue;
+    const heldAt = holder.held.get(key);
+    if (heldAt !== undefined && now - heldAt < HOLD_AGAIN_MS) continue;
+    mine.set(key, { record, since: now, notBefore: now, misses: 0 });
     added = true;
   }
   while (mine.size > PER_ASKER_MAX) mine.delete(mine.keys().next().value);
-  if (mine.size) holder.waiting.set(from, mine);
-  return added;
+  if (!mine.size) return false;
+  holder.waiting.set(from, mine);
+  // Room is made by whoever has waited longest, never by turning the newest away:
+  // someone who still wants a record asks again, and a flood cannot hold the door shut.
+  while (holder.waiting.size > ASKERS_MAX || waitingCount(holder) > WAITING_MAX) {
+    const oldest = holder.waiting.keys().next().value;
+    if (oldest === from && holder.waiting.size === 1) break;
+    holder.waiting.delete(oldest);
+  }
+  return added && holder.waiting.has(from);
 }
 
 /**
  * The records for the next round: one from each asker in turn, oldest
- * first, until the round is full, each record once. What has waited too
+ * first, until the round is full, each record once. The turn starts where the
+ * last full round would have ended, so nobody is always last. A record that
+ * was not here last time sits out (see `markRound`). What has waited too
  * long is let go first.
  */
 export function nextRound(holder, now) {
@@ -96,7 +111,11 @@ export function nextRound(holder, now) {
     for (const [key, entry] of mine) if (now - entry.since > WAIT_MS) mine.delete(key);
     if (!mine.size) holder.waiting.delete(from);
   }
-  const turns = [...holder.waiting.values()].map((mine) => mine.entries());
+  const askers = [...holder.waiting.values()];
+  if (askers.length === 0) return [];
+  const start = holder.turn % askers.length;
+  holder.turn = (start + ROUND_MAX) % askers.length;
+  const turns = [...askers.slice(start), ...askers.slice(0, start)].map((mine) => mine.entries());
   const round = new Map();
   let open = turns.length;
   while (round.size < ROUND_MAX && open > 0) {
@@ -104,7 +123,7 @@ export function nextRound(holder, now) {
     for (const turn of turns) {
       if (round.size >= ROUND_MAX) break;
       let next = turn.next();
-      while (!next.done && round.has(next.value[0])) next = turn.next();
+      while (!next.done && (round.has(next.value[0]) || next.value[1].notBefore > now)) next = turn.next();
       if (next.done) continue;
       round.set(next.value[0], next.value[1].record);
       open += 1;
@@ -113,18 +132,27 @@ export function nextRound(holder, now) {
   return [...round.values()];
 }
 
-/** After a round: these records are held, and nobody waits for them any more. */
-export function markHeld(holder, records) {
-  for (const record of records) {
-    const key = keyOf(record);
+/**
+ * After a round: of the records `asked`, those in `here` are held and
+ * nobody waits for them any more; the rest were not here, and each sits
+ * out longer every time it is missed.
+ */
+export function markRound(holder, asked, here, now) {
+  const held = new Set(here.map(keyOf));
+  for (const key of held) {
     if (key === null) continue;
-    holder.held.add(key);
-    for (const [from, mine] of holder.waiting) {
-      mine.delete(key);
-      if (!mine.size) holder.waiting.delete(from);
-    }
+    holder.held.delete(key);
+    holder.held.set(key, now);
   }
-  while (holder.held.size > HELD_REMEMBERED) holder.held.delete(holder.held.values().next().value);
+  const missed = new Set(asked.map(keyOf).filter((key) => !held.has(key)));
+  for (const [from, mine] of holder.waiting) {
+    for (const [key, entry] of mine) {
+      if (held.has(key)) mine.delete(key);
+      else if (missed.has(key)) { entry.misses += 1; entry.notBefore = now + MISS_MS * 2 ** Math.min(entry.misses - 1, 3); }
+    }
+    if (!mine.size) holder.waiting.delete(from);
+  }
+  while (holder.held.size > HELD_REMEMBERED) holder.held.delete(holder.held.keys().next().value);
 }
 
 /** How many records wait, over all askers (a record two askers named counts twice). */
