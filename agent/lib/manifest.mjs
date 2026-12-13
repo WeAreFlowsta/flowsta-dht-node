@@ -65,6 +65,32 @@ export function verifyEd25519(message, signature, verifyKey) {
   try { return cryptoVerify(null, Buffer.from(message, 'utf8'), key, signature); } catch { return false; }
 }
 
+const AGENT_KEY = /^uhCAk[A-Za-z0-9_-]{48}$/;
+export const HOLDERS_MAX = 32;
+
+/**
+ * `holders` (optional): the nodes whose word on when a record was held a
+ * reader counts, and how many of them must agree.
+ *
+ *   "holders": { "need": 2, "keys": ["uhCAk...", "uhCAk..."] }
+ *
+ * `keys` are the nodes' agent keys on the public signing network, each
+ * once. A key stays on the list after its node is gone: what it held is
+ * still read. `need` is at least 2 wherever more than one node is named,
+ * so one node's word alone never counts unless it is the only node.
+ * Nodes do not act on this member; readers (the Vault) do.
+ */
+export function holdersProblem(h) {
+  if (h === undefined) return null;
+  if (!h || typeof h !== 'object' || Array.isArray(h)) return 'bad holders';
+  if (Object.keys(h).some((k) => k !== 'need' && k !== 'keys')) return 'holders takes need and keys';
+  if (!Array.isArray(h.keys) || h.keys.length === 0 || h.keys.length > HOLDERS_MAX) return `holders names 1 to ${HOLDERS_MAX} keys`;
+  if (h.keys.some((k) => typeof k !== 'string' || !AGENT_KEY.test(k))) return 'a holders key is not an agent key';
+  if (new Set(h.keys).size !== h.keys.length) return 'holders names a key twice';
+  if (!Number.isInteger(h.need) || h.need < Math.min(2, h.keys.length) || h.need > h.keys.length) return 'holders need must be at least 2 (1 where one key is named) and no more than the keys named';
+  return null;
+}
+
 /** Shape check. Returns a reason string, or null when the manifest is well formed. */
 export function validateShape(m) {
   if (!m || typeof m !== 'object') return 'not an object';
@@ -103,6 +129,8 @@ export function validateShape(m) {
   if (limits) return limits;
   const carrier = carrierPolicyProblem(m.carrier, ids);
   if (carrier) return carrier;
+  const holders = holdersProblem(m.holders);
+  if (holders) return holders;
   if (m.advisories !== undefined) {
     if (!Array.isArray(m.advisories) || m.advisories.length > 20) return 'bad advisories';
     for (const a of m.advisories) {

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign, createHash } from 'node:crypto';
 import { canonicalJson } from '../lib/canonical.mjs';
-import { verifyManifest, statementFor, didToVerifyKey, validateShape, bodyHash } from '../lib/manifest.mjs';
+import { verifyManifest, statementFor, didToVerifyKey, validateShape, bodyHash, holdersProblem } from '../lib/manifest.mjs';
 import { downloadRefusal, MAX_BUNDLE_BYTES } from '../lib/dnas.mjs';
 
 function blake2bLocation(core) {
@@ -240,4 +240,28 @@ test('too many signatures, or a list that is not a list, is a malformed manifest
   assert.equal(verifyManifest(m, { signerDid: a.did }).reason, 'bad signature.also');
   m.signature.also = 'everyone';
   assert.equal(verifyManifest(m, { signerDid: a.did }).reason, 'bad signature.also');
+});
+
+test('holders names agent keys once each and asks for two to agree unless one is all there is', () => {
+  const key = (c) => 'uhCAk' + c.repeat(48);
+  assert.equal(holdersProblem(undefined), null, 'a manifest need not carry it');
+  assert.equal(holdersProblem({ need: 2, keys: [key('a'), key('b')] }), null);
+  assert.equal(holdersProblem({ need: 2, keys: [key('a'), key('b'), key('c')] }), null);
+  assert.equal(holdersProblem({ need: 1, keys: [key('a')] }), null);
+  assert.match(holdersProblem({ need: 1, keys: [key('a'), key('b')] }), /at least 2/);
+  assert.match(holdersProblem({ need: 3, keys: [key('a'), key('b')] }), /no more than/);
+  assert.match(holdersProblem({ need: 2.5, keys: [key('a'), key('b'), key('c')] }), /need/);
+  assert.match(holdersProblem({ need: 2, keys: [key('a'), key('a')] }), /twice/);
+  assert.match(holdersProblem({ need: 1, keys: [] }), /1 to 32/);
+  assert.match(holdersProblem({ need: 1, keys: ['did:flowsta:' + key('a')] }), /not an agent key/);
+  assert.match(holdersProblem({ need: 1, keys: [key('a')], also: true }), /need and keys/);
+  assert.match(holdersProblem([key('a')]), /bad holders/);
+  // And it is part of the manifest's own check, under the signature.
+  const s = testSigner();
+  const good = sampleManifest(); good.holders = { need: 2, keys: [key('a'), key('b')] };
+  assert.equal(verifyManifest(signed(good, s), { signerDid: s.did, previousSequence: 2 }).ok, true);
+  const bad = sampleManifest(); bad.holders = { need: 1, keys: [key('a'), key('b')] };
+  assert.equal(verifyManifest(signed(bad, s), { signerDid: s.did, previousSequence: 2 }).ok, false);
+  const changed = signed(good, s); changed.holders.keys.push(key('c'));
+  assert.equal(verifyManifest(changed, { signerDid: s.did, previousSequence: 2 }).ok, false, 'a key added after signing');
 });
