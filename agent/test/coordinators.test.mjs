@@ -38,11 +38,13 @@ test('a newer revision is applied once, to the installed app, from a bundle that
   fs.writeFileSync(path.join(dir, 'flowsta_signing_v1_7_happ.happ'), happ);
   const calls = [];
   let rules = Uint8Array.from([1]);
+  let plain = false;
   const cell = ['dna', 'agent'];
   const admin = {
     listApps: async () => [{ installed_app_id: 'flowsta_signing_v1_7', cell_info: { signing_role: [{ type: 'provisioned', value: { cell_id: cell } }] } }],
     updateCoordinators: async (request) => { calls.push(request); },
-    getDnaDefinition: async () => ({ integrity_zomes: [['signing_integrity', { wasm_hash: wasmHash(rules) }]] }),
+    // As a 0.7.1 conductor answers; the plain shape of the client's types is read too.
+    getDnaDefinition: async () => ({ integrity_zomes: [['signing_integrity', plain ? { wasm_hash: wasmHash(rules) } : { Wasm: { wasm_hash: wasmHash(rules), dependencies: [] } }]] }),
   };
   const entry = { app_id: 'flowsta_signing_v1_7', sha256: sha256(happ), url: 'https://example.invalid/x', coordinator: 2 };
   const options = { happsDir: dir, downloadDir: path.join(dir, 'dl'), decode, hash32, log: () => {} };
@@ -61,12 +63,18 @@ test('a newer revision is applied once, to the installed app, from a bundle that
   assert.equal(calls[0].source.type, 'bundle');
   assert.deepEqual(Object.keys(calls[0].source.value.resources), ['c.wasm']);
 
+  plain = true;
+  r = await refreshCoordinators(admin, [{ ...entry, coordinator: 3 }], { ...options, known: { flowsta_signing_v1_7: 2 }, now: 500 });
+  assert.equal(r.applied.length, 1, 'the plain shape is read too');
+  assert.equal(calls.length, 2);
+  plain = false;
+
   // A bundle built on other rules than the installed cell's is never applied, and is not tried again at once.
   rules = Uint8Array.from([2]);
-  r = await refreshCoordinators(admin, [{ ...entry, coordinator: 3 }], { ...options, known: { flowsta_signing_v1_7: 2 }, now: 1000 });
+  r = await refreshCoordinators(admin, [{ ...entry, coordinator: 4 }], { ...options, known: { flowsta_signing_v1_7: 3 }, now: 1000 });
   assert.match(r.failed[0].reason, /rules are not those of the installed/);
-  assert.equal(calls.length, 1);
-  r = await refreshCoordinators(admin, [{ ...entry, coordinator: 3 }], { ...options, known: { flowsta_signing_v1_7: 2 }, now: 2000 });
+  assert.equal(calls.length, 2);
+  r = await refreshCoordinators(admin, [{ ...entry, coordinator: 4 }], { ...options, known: { flowsta_signing_v1_7: 3 }, now: 2000 });
   assert.deepEqual([r.applied, r.failed], [[], []], 'waits an hour before another try');
   rules = Uint8Array.from([1]);
 
@@ -74,7 +82,7 @@ test('a newer revision is applied once, to the installed app, from a bundle that
   r = await refreshCoordinators(admin, [{ ...entry, sha256: 'a'.repeat(64) }], { ...options, allowedHost: 'auth-api.flowsta.com', now: 5000 });
   assert.equal(r.applied.length, 0);
   assert.equal(r.failed.length, 1);
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
   fs.rmSync(dir, { recursive: true });
 });
 
