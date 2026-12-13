@@ -106,6 +106,13 @@
       ]
     }
   ],
+  "holders": {
+    "need": 2,
+    "keys": [
+      "uhCAkz5_IHHqiUx7WqnsoSTlHK53c5swogRG8fcnye0CslgM3YjmB",
+      "uhCAkIXJ1tU0O3Nv0Dwmebh7FP12LGUM-6af4is0dcbzG0raShlEk"
+    ]
+  },
   "agent": {
     "image": "us-docker.pkg.dev/flowsta-475001/public/flowsta-dht-node@sha256:7cc6e6df1154a0aec393d54ae676fa153fa44391f19a0a056ceac80c70777055"
   },
