@@ -114,7 +114,7 @@
     ]
   },
   "agent": {
-    "image": "us-docker.pkg.dev/flowsta-475001/public/flowsta-dht-node@sha256:096f9b9401bcc9336b7f04c8db469c243102c7652501c14d1574228e0beaa3f3"
+    "image": "us-docker.pkg.dev/flowsta-475001/public/flowsta-dht-node@sha256:2f33294cff43009734c2890e88a8d1f120aae696d7290ff7e9fc55e6b0c4a8ba"
   },
   "advisories": [
     {
