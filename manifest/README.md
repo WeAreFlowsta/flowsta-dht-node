@@ -47,6 +47,7 @@ Image digests (2026-10-24, Cloud Build):
 | `flowsta-dht-node` (agent) | 2.0.14 (2026-11-26; `stable` #10 signed 2026-12-11) | `sha256:de8206032fa51376a9c97b084fa18481609b1fdb8da82c87c1980f473026ce4c` |
 | `flowsta-dht-node` (agent) | 2.0.15 (2026-12-13; `staging` only) | `sha256:3acd7ddb5f7fcd914270bb757c730975d98f49bc912cb54c18e089d5691a33f5` |
 | `flowsta-dht-node` (agent) | 2.0.16 (2026-12-13; `staging` only) | `sha256:7cc6e6df1154a0aec393d54ae676fa153fa44391f19a0a056ceac80c70777055` |
+| `flowsta-dht-node` (agent) | 2.0.17 (2026-12-13; `staging` only) | `sha256:096f9b9401bcc9336b7f04c8db469c243102c7652501c14d1574228e0beaa3f3` |
 
 **Channels and who signs them (2026-10-24).** `stable`: Team Flowsta's identity in the Vault, nothing else. `staging` and `proofpoll`: a local key on the release machine, trusted by the staging API (`NODE_MANIFEST_SIGNER_DID`) and by each node's `MANIFEST_SIGNER_DID`, until the Vault signs manifests itself; both channels are published through the staging API meanwhile. ProofPoll bundles come from the ProofPoll repository at its release tag (sha256-verified by the agent before install).
 
