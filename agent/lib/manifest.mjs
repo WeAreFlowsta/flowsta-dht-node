@@ -93,6 +93,7 @@ export function validateShape(m) {
       if (!d || typeof d.app_id !== 'string' || !/^[a-z0-9_]{1,64}$/.test(d.app_id)) return `bad dna app_id on ${g.id}`;
       if (typeof d.sha256 !== 'string' || !SHA256.test(d.sha256)) return `bad dna sha256 for ${d.app_id}`;
       if (typeof d.url !== 'string' || !/^https:\/\//.test(d.url)) return `bad dna url for ${d.app_id}`;
+      if (d.coordinator !== undefined && !(Number.isInteger(d.coordinator) && d.coordinator >= 1 && d.coordinator <= 1000000)) return `bad dna coordinator revision for ${d.app_id}`;
     }
   }
   if (!m.agent || typeof m.agent.image !== 'string' || !DIGEST_IMAGE.test(m.agent.image)) return 'agent image must be pinned by digest';
