@@ -72,7 +72,7 @@ import { renderConductorConfig, carryOverFromConfig } from './lib/conductor-conf
 import { tarOfFile, filesOfTar } from './lib/tar.mjs';
 import { loadState, saveState, remember } from './lib/state.mjs';
 import { reconcileDnas, appIdKey } from './lib/dnas.mjs';
-import { openHolding, HOLD_EVERY_MS } from './lib/hold-loop.mjs';
+import { openHolding, HOLD_EVERY_MS, within } from './lib/hold-loop.mjs';
 import { newHolder } from './lib/holder.mjs';
 import { refreshCoordinators } from './lib/coordinators.mjs';
 import { verifyConductor, connectAdmin, isRunning } from './lib/verify.mjs';
@@ -733,13 +733,17 @@ async function limitsWatch(manifest, desired, observed) {
 const holdings = new Map();
 /** A conductor that cannot hold yet is asked again this often, not every tick. */
 const HOLD_RETRY_MS = 30 * 60 * 1000;
+/** No step of holding keeps a round of the agent waiting longer than this. */
+const HOLD_CLOSE_MS = 10 * 1000;
+const HOLD_OPEN_MS = 4 * 60 * 1000;
+const HOLD_ROUND_MS = 6 * 60 * 1000;
 
 async function holdWatch(desired, observed) {
   if (!cfg.holdApp) return;
   // A generation the manifest no longer lists takes its connection and its queue with it.
   for (const [id, gone] of holdings) {
     if (desired.generations.some((g) => g.id === id)) continue;
-    if (gone.holding) await gone.holding.close().catch(() => {});
+    if (gone.holding) await within(gone.holding.close(), HOLD_CLOSE_MS, 'closing').catch(() => {});
     holdings.delete(id);
   }
   for (const gen of desired.generations) {
@@ -747,21 +751,25 @@ async function holdWatch(desired, observed) {
     const running = observed.managed.some((x) => x.labels[GENERATION_LABEL] === gen.id && x.running);
     let mine = holdings.get(gen.id);
     if (!serves || !running) {
-      if (mine?.holding) { await mine.holding.close(); mine.holding = null; }
+      if (mine?.holding) { const was = mine.holding; mine.holding = null; await within(was.close(), HOLD_CLOSE_MS, 'closing').catch(() => {}); }
       continue;
     }
     if (!mine) { mine = { holder: newHolder(), holding: null, lastRound: Date.now(), retryAt: 0, waits: null }; holdings.set(gen.id, mine); }
     try {
       if (!mine.holding) {
         if (Date.now() < mine.retryAt) continue;
-        const holding = await openHolding({ adminUrl: `ws://localhost:${gen.adminPort}`, holochain: gen.holochain, appId: cfg.holdApp, holder: mine.holder, log });
+        const holding = await within(openHolding({ adminUrl: `ws://localhost:${gen.adminPort}`, holochain: gen.holochain, appId: cfg.holdApp, holder: mine.holder, log }), HOLD_OPEN_MS, 'opening holding');
         if (!holding.ready) {
-          mine.retryAt = Date.now() + HOLD_RETRY_MS;
+          // Soon at first (a conductor that has just restarted takes a few
+          // minutes to run its apps), then less and less often.
+          mine.tries = (mine.tries || 0) + 1;
+          mine.retryAt = Date.now() + Math.min(HOLD_RETRY_MS, 60 * 1000 * 2 ** (mine.tries - 1));
           if (mine.waits !== holding.reason) { mine.waits = holding.reason; log(`${gen.id}: not holding yet: ${holding.reason}`); }
           continue;
         }
         if (holding.grantedNow) { remember(state, { event: 'hold_opened', generation: gen.id, app: cfg.holdApp }); persist(); }
         mine.waits = null;
+        mine.tries = 0;
         log(`${gen.id}: holding what it is asked on ${cfg.holdApp}`);
         mine.holding = holding;
       }
@@ -770,11 +778,14 @@ async function holdWatch(desired, observed) {
       await mine.holding.alive();
       if (Date.now() - mine.lastRound >= HOLD_EVERY_MS) {
         mine.lastRound = Date.now();
-        await mine.holding.round();
+        await within(mine.holding.round(), HOLD_ROUND_MS, 'a round of holding');
       }
     } catch (e) {
       log(`${gen.id}: holding stopped (${e.message}); it opens again`);
-      if (mine.holding) { await mine.holding.close().catch(() => {}); mine.holding = null; }
+      // The connection is dropped first and closed without waiting on it: a
+      // conductor that went away can leave its close waiting for good, and
+      // that would stop every round of this agent, not only holding.
+      if (mine.holding) { const was = mine.holding; mine.holding = null; await within(was.close(), HOLD_CLOSE_MS, 'closing').catch(() => {}); }
     }
   }
 }

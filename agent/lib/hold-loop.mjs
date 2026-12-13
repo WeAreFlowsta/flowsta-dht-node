@@ -50,6 +50,27 @@ export function hasSignalGrant(grants, cellId) {
 
 
 /**
+ * A promise that gives up after `ms`. A connection whose conductor went
+ * away can leave a call, or its own close, waiting for good; nothing here
+ * may keep the agent's round from going on.
+ */
+export function within(promise, ms, what = 'a step of holding') {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} took over ${Math.round(ms / 1000)} s`)), ms); });
+  return Promise.race([Promise.resolve(promise), late]).finally(() => clearTimeout(timer));
+}
+
+/** Closes a client connection without waiting on one that is already gone. */
+async function shut(client) {
+  if (!client) return;
+  await within(client.close(), CLOSE_MS, 'closing a connection').catch(() => {});
+}
+
+const CLOSE_MS = 5000;
+const CONNECT_MS = 60000;
+const ALIVE_MS = 30000;
+
+/**
  * Opens holding on one conductor. `holder` is the caller's (lib/holder.mjs),
  * so what waits outlives a connection that drops.
  *
@@ -58,7 +79,7 @@ export function hasSignalGrant(grants, cellId) {
  */
 export async function openHolding({ adminUrl, holochain, appId, holder, log = console.log, now = () => Date.now() }) {
   const { AdminWebsocket, AppWebsocket, getSigningCredentials } = await clientFor(holochain);
-  const admin = await AdminWebsocket.connect({ url: new URL(adminUrl), wsClientOptions: { origin: ORIGIN }, defaultTimeout: 120000 });
+  const admin = await within(AdminWebsocket.connect({ url: new URL(adminUrl), wsClientOptions: { origin: ORIGIN }, defaultTimeout: 120000 }), CONNECT_MS, 'connecting to the conductor');
   let app;
   try {
     const installed = (await admin.listApps({})).find((a) => appIdKey(a.installed_app_id) === appIdKey(appId));
@@ -73,14 +94,14 @@ export async function openHolding({ adminUrl, holochain, appId, holder, log = co
     // Once per process: each authorization is a record on this node's
     // chain, and the client keeps what it was given for the cell.
     if (!getSigningCredentials(cellId)) await admin.authorizeSigningCredentials(cellId);
-    app = await AppWebsocket.connect({ url: new URL(`ws://localhost:${port}`), token, wsClientOptions: { origin: ORIGIN }, defaultTimeout: 120000 });
+    app = await within(AppWebsocket.connect({ url: new URL(`ws://localhost:${port}`), token, wsClientOptions: { origin: ORIGIN }, defaultTimeout: 120000 }), CONNECT_MS, 'connecting to the app');
 
     // The signing app's coordinator must be the one that holds what is
     // here; an older one has no such function.
     try {
       await app.callZome({ cell_id: cellId, zome_name: ZOME, fn_name: 'hold_those_here', payload: [] });
     } catch (e) {
-      await app.client.close().catch(() => {});
+      await shut(app.client);
       return { ready: false, reason: `the signing app here cannot hold yet (${String(e?.message || e).slice(0, 120)})` };
     }
 
@@ -107,7 +128,7 @@ export async function openHolding({ adminUrl, holochain, appId, holder, log = co
       grantedNow,
       waiting: () => waitingCount(holder),
       /** Throws when the connection is gone, so the caller opens again. */
-      async alive() { await app.appInfo(); },
+      async alive() { await within(app.appInfo(), ALIVE_MS, 'asking the conductor whether it is there'); },
       /** One round: hold what is here of what was asked. Returns how many were held. */
       async round() {
         const began = now();
@@ -119,12 +140,12 @@ export async function openHolding({ adminUrl, holochain, appId, holder, log = co
         log(`  held ${here.length} of ${records.length} asked (${waitingCount(holder)} still waiting)`);
         return here.length;
       },
-      async close() { await app.client.close().catch(() => {}); },
+      async close() { await shut(app.client); },
     };
   } catch (e) {
-    await app?.client.close().catch(() => {});
+    await shut(app?.client);
     throw e;
   } finally {
-    await admin.client.close().catch(() => {});
+    await shut(admin.client);
   }
 }
