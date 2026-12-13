@@ -73,6 +73,7 @@ import { tarOfFile, filesOfTar } from './lib/tar.mjs';
 import { loadState, saveState, remember } from './lib/state.mjs';
 import { reconcileDnas, appIdKey } from './lib/dnas.mjs';
 import { openHolding, HOLD_EVERY_MS, within } from './lib/hold-loop.mjs';
+import { stuckFor, STUCK_MINUTES } from './lib/watchdog.mjs';
 import { newHolder } from './lib/holder.mjs';
 import { refreshCoordinators } from './lib/coordinators.mjs';
 import { verifyConductor, connectAdmin, isRunning } from './lib/verify.mjs';
@@ -109,6 +110,7 @@ const cfg = {
   statusPort: Number(env.STATUS_PORT ?? 8787),
   tickMs: Number(env.TICK_SECONDS || 60) * 1000,
   reportMs: Number(env.REPORT_INTERVAL || 600) * 1000,
+  stuckMs: Number(env.TICK_STUCK_MINUTES ?? STUCK_MINUTES) * 60 * 1000,
   happsDir: env.HAPPS_DIR || '/app/happs',
   version: env.AGENT_VERSION || 'dev',
   dryRun: env.DRY_RUN === '1',
@@ -145,6 +147,10 @@ const persist = () => saveState(stateFile, state);
 const nowUnix = () => Math.floor(Date.now() / 1000);
 let manifestEtag = null;
 let busy = false;
+/** When the round that is running began, and the step it is in: what the watchdog reads. */
+let roundStartedAt = 0;
+let roundStep = null;
+const step = (name) => { roundStep = name; };
 let lastReportAt = 0;
 let current = { manifest: state.manifest, actions: [], waiting: [], lastTick: null, lastError: null };
 
@@ -967,11 +973,14 @@ async function report(desired, observed) {
 async function tick() {
   if (busy) return;
   busy = true;
+  roundStartedAt = Date.now();
   try {
+    step('reading the manifest');
     await fetchManifest();
     const manifest = state.manifest;
     if (!manifest) return;
     warnIfStale();
+    step('looking at the containers');
     const observed = await observe();
     const auth = await authMaterial(observed.legacy);
     const desired = desiredFrom(manifest, auth);
@@ -989,21 +998,33 @@ async function tick() {
     for (const action of actions) {
       const allowed = !action.disruptive || isWindow || securityNow;
       if (!allowed) { waiting.push(action); continue; }
+      step(`${action.type} ${action.generation || ''}`.trim());
       try { results.push(await applyAction(action, desired, observed)); }
       catch (e) { log(`${action.type} ${action.generation || ''} failed: ${e.message}`); results.push(`${action.type}: ${e.message}`); }
     }
     if (waiting.length && (!current.waiting.length || current.lastTick === null)) log(`waiting for the window ${env.UPDATE_WINDOW || '03:00-05:00'}: ${waiting.map((a) => `${a.type} ${a.generation || ''} (${a.reason})`).join('; ')}`);
+    step('looking at the containers again');
     const after = results.length ? await observe() : observed;
+    step('advisories');
     await applyAdvisories(manifest, desired, after, isWindow);
+    step('upkeep');
     await upkeep(desired, after);
+    step('the registration check');
     await registrationWatch(desired, after);
+    step('the memory check');
     await memoryWatch(manifest, desired, after);
+    step('the memory ceilings');
     await limitsWatch(manifest, desired, after);
+    step('the carrier check');
     await carrierWatch(manifest, desired, after, results.length > 0);
+    step('holding');
     await holdWatch(desired, after);
+    step('pruning images');
     if (isWindow && !waiting.length && retiredPrevious) await pruneImages(manifest);
+    step('the report');
     if (Date.now() - lastReportAt >= cfg.reportMs) { await report(desired, after); lastReportAt = Date.now(); }
     current = { manifest, actions: results, waiting, lastTick: new Date().toISOString(), lastError: null };
+    step('retiring the previous agent');
     if (!retiredPrevious) await retirePreviousAgent();
   } catch (e) {
     current.lastError = `${new Date().toISOString()} ${e.message}`;
@@ -1011,7 +1032,17 @@ async function tick() {
     if (!retiredPrevious && ++startupFailures >= 3) await rollbackSelf(e.message).catch((err) => log(`agent: rollback failed: ${err.message}`));
   } finally {
     busy = false;
+    roundStep = null;
   }
+}
+
+/** Stops the agent when a round has hung, so its container's restart policy starts it clean. */
+function watchRounds() {
+  const minutes = stuckFor({ busy, startedAt: roundStartedAt, now: Date.now(), limitMs: cfg.stuckMs });
+  if (minutes === null) return;
+  log(`a round has been in "${roundStep || 'an unnamed step'}" for ${minutes} min and has not ended: the agent stops here so that it starts clean`);
+  try { remember(state, { event: 'round_stuck', step: roundStep, minutes }); persist(); } catch { /* the stop matters more than the note */ }
+  process.exit(1);
 }
 
 // ── status page (read-only, loopback) ───────────────────────────────────────
@@ -1057,3 +1088,4 @@ fs.mkdirSync(cfg.stateDir, { recursive: true });
 statusServer();
 await tick();
 setInterval(tick, cfg.tickMs);
+setInterval(watchRounds, 60 * 1000);
