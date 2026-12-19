@@ -169,7 +169,8 @@
   ],
   "memory_restart": {
     "generations": [
-      "holochain-0.7"
+      "holochain-0.7",
+      "holochain-0.6"
     ],
     "share": 0.4,
     "urgent_share": 0.5,
@@ -177,6 +178,12 @@
     "slots": {
       "iowa-staging-node": "05:20",
       "europe-staging-2": "05:50"
+    },
+    "lines": {
+      "holochain-0.6": {
+        "share": 0.22,
+        "urgent_share": 0.25
+      }
     }
   },
   "memory_limits": {
