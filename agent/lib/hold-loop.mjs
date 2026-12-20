@@ -13,7 +13,7 @@
 import { clientFor } from './hc-client.mjs';
 import { appIdKey } from './dnas.mjs';
 import { isRunning } from './verify.mjs';
-import { ask, markRound, nextRound, readAsk, waitingCount } from './holder.mjs';
+import { answerListAsk, ask, markRound, newListAnswers, nextRound, readAsk, waitingCount } from './holder.mjs';
 
 /** One record of what is held, at most this often. */
 export const HOLD_EVERY_MS = 10 * 60 * 1000;
@@ -74,10 +74,14 @@ const ALIVE_MS = 30000;
  * Opens holding on one conductor. `holder` is the caller's (lib/holder.mjs),
  * so what waits outlives a connection that drops.
  *
+ * `manifest` gives the signed manifest this node runs by, for a Vault that
+ * asks a node for the list of nodes (lib/holder.mjs); with none given,
+ * such an ask is not answered.
+ *
  * Returns { ready: false, reason } when it cannot hold yet, else
  * { ready: true, grantedNow, alive, round, waiting, close }.
  */
-export async function openHolding({ adminUrl, holochain, appId, holder, log = console.log, now = () => Date.now() }) {
+export async function openHolding({ adminUrl, holochain, appId, holder, manifest = () => null, log = console.log, now = () => Date.now() }) {
   const { AdminWebsocket, AppWebsocket, getSigningCredentials } = await clientFor(holochain);
   const admin = await within(AdminWebsocket.connect({ url: new URL(adminUrl), wsClientOptions: { origin: ORIGIN }, defaultTimeout: 120000 }), CONNECT_MS, 'connecting to the conductor');
   let app;
@@ -115,11 +119,20 @@ export async function openHolding({ adminUrl, holochain, appId, holder, log = co
       grantedNow = true;
     }
 
+    const listAnswers = newListAnswers();
     app.on('signal', (signal) => {
       try {
         if (signal?.type !== 'app_direct' || !sameBytes(signal.value?.cell_id?.[0], cellId[0])) return;
+        const from = Buffer.from(signal.value.from_agent).toString('base64');
         const records = readAsk(signal.value.signal);
-        if (records) ask(holder, Buffer.from(signal.value.from_agent).toString('base64'), records, now());
+        if (records) { ask(holder, from, records, now()); return; }
+        // An ask for the list of nodes: answered to the asker alone, with
+        // the manifest as it was signed, and no more often than the caps allow.
+        const answer = answerListAsk(listAnswers, manifest(), signal.value.signal, from, now());
+        if (!answer) return;
+        const request = { dna_hash: cellId[0], agents: [signal.value.from_agent], signal: answer.signal };
+        if (answer.secret) request.cap_secret = answer.secret;
+        app.sendDirectSignal(request, ALIVE_MS).catch(() => { /* best effort: the asker asks again, or asks elsewhere */ });
       } catch { /* an ask that cannot be read is dropped */ }
     });
 

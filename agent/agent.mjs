@@ -764,7 +764,7 @@ async function holdWatch(desired, observed) {
     try {
       if (!mine.holding) {
         if (Date.now() < mine.retryAt) continue;
-        const holding = await within(openHolding({ adminUrl: `ws://localhost:${gen.adminPort}`, holochain: gen.holochain, appId: cfg.holdApp, holder: mine.holder, log }), HOLD_OPEN_MS, 'opening holding');
+        const holding = await within(openHolding({ adminUrl: `ws://localhost:${gen.adminPort}`, holochain: gen.holochain, appId: cfg.holdApp, holder: mine.holder, manifest: () => state.manifest, log }), HOLD_OPEN_MS, 'opening holding');
         if (!holding.ready) {
           // Soon at first (a conductor that has just restarted takes a few
           // minutes to run its apps), then less and less often.
