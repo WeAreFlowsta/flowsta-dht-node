@@ -164,3 +164,80 @@ export function waitingCount(holder) {
   for (const mine of holder.waiting.values()) count += mine.size;
   return count;
 }
+
+// ── the list of nodes, handed over by a node ─────────────────────────────────
+//
+// A Vault takes times from the nodes a signed manifest names. It can ask a
+// node it already knows for that manifest (a direct signal, JSON: `{ "kind":
+// "manifest", "channel": "stable", "nonce": "<32 hex>", "secret": "<128 hex>" }`),
+// and the node answers the asker alone with the manifest it runs by, as it
+// was signed: `{ "kind": "manifest", "nonce": "<the ask's>", "manifest": { ... } }`.
+// The asker checks the signature itself; a node's answer is never taken on
+// the node's word. `nonce` is new with every ask and comes back in the
+// answer, so an answer kept from an earlier ask cannot be passed off as an
+// answer to this one. `secret` is what the asker's own grant asks of
+// whoever signals it back.
+
+/** The most bytes of an ask for the list. */
+export const LIST_ASK_BYTES_MAX = 512;
+/** The most bytes of a manifest handed over (what a Vault takes). */
+export const LIST_BYTES_MAX = 256 * 1024;
+/** One asker is answered at most this often. */
+export const LIST_ASKER_EVERY_MS = 60 * 1000;
+/** The most answers in any one minute, over all askers (an answer is a few KB). */
+export const LIST_ANSWERS_A_MINUTE = 300;
+const CHANNEL = /^[a-z0-9-]{1,32}$/;
+
+/** An ask for the list as it arrived, read into `{ channel, nonce, secret }` (`secret`: 64 bytes, or null); null when it is not one. */
+export function readListAsk(bytes) {
+  if (!bytes || bytes.length > LIST_ASK_BYTES_MAX) return null;
+  let payload;
+  try { payload = JSON.parse(Buffer.from(bytes).toString('utf8')); } catch { return null; }
+  if (!payload || typeof payload !== 'object' || payload.kind !== 'manifest') return null;
+  if (typeof payload.channel !== 'string' || !CHANNEL.test(payload.channel)) return null;
+  if (typeof payload.nonce !== 'string' || !/^[0-9a-f]{32}$/.test(payload.nonce)) return null;
+  let secret = null;
+  if (payload.secret !== undefined) {
+    if (typeof payload.secret !== 'string' || !/^[0-9a-f]{128}$/.test(payload.secret)) return null;
+    secret = Uint8Array.from(Buffer.from(payload.secret, 'hex'));
+  }
+  return { channel: payload.channel, nonce: payload.nonce, secret };
+}
+
+export function newListAnswers() {
+  // last: asker (text) -> when it was last answered. recent: when each answer of the last minute went out.
+  return { last: new Map(), recent: [] };
+}
+
+/** Whether `from` is answered now; when it is, the answer is counted. */
+export function mayAnswerList(answers, from, now) {
+  answers.recent = answers.recent.filter((at) => at > now - 60 * 1000 && at <= now);
+  for (const [asker, at] of answers.last) if (at <= now - LIST_ASKER_EVERY_MS || at > now) answers.last.delete(asker);
+  if (answers.last.has(from) || answers.recent.length >= LIST_ANSWERS_A_MINUTE) return false;
+  answers.last.set(from, now);
+  answers.recent.push(now);
+  return true;
+}
+
+/** The answer to an ask for `channel`: the manifest this node runs by, as bytes; null when it runs by none for that channel, or it is too long to hand over. */
+export function listAnswer(manifest, channel, nonce) {
+  if (!manifest || typeof manifest !== 'object' || manifest.channel !== channel) return null;
+  const bytes = Buffer.from(JSON.stringify({ kind: 'manifest', nonce, manifest }), 'utf8');
+  return bytes.length > LIST_BYTES_MAX + 128 ? null : Uint8Array.from(bytes);
+}
+
+/**
+ * What goes back for a direct signal that asks for the list: `{ signal,
+ * secret }`, or null when nothing does (not such an ask, another channel,
+ * no manifest, or the caps are reached). An ask this node cannot answer
+ * uses none of the caps, and the manifest is written out only for an ask
+ * that will be answered.
+ */
+export function answerListAsk(answers, manifest, bytes, from, now) {
+  const wants = readListAsk(bytes);
+  if (!wants || !manifest || typeof manifest !== 'object' || manifest.channel !== wants.channel) return null;
+  if (answers.last.has(from) && !(answers.last.get(from) <= now - LIST_ASKER_EVERY_MS || answers.last.get(from) > now)) return null;
+  const signal = listAnswer(manifest, wants.channel, wants.nonce);
+  if (!signal || !mayAnswerList(answers, from, now)) return null;
+  return { signal, secret: wants.secret };
+}

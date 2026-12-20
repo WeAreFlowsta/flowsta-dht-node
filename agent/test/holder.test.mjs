@@ -93,3 +93,86 @@ test('room is made by an asker picked by chance, never the one who just asked, a
   assert.equal(nextRound(holder, WAIT_MS + 1).length, 0, 'never arrived here in an hour: let go');
   assert.equal(waitingCount(holder), 0);
 });
+
+// ── the list of nodes, handed over by a node ─────────────────────────────────
+
+const listAsk = (payload) => Buffer.from(typeof payload === 'string' ? payload : JSON.stringify(payload), 'utf8');
+const NONCE = '0123456789abcdef0123456789abcdef';
+// An ask exactly as a Vault writes it (the Vault's own tests hold the same text).
+const VAULT_ASK = `{"channel":"staging","kind":"manifest","nonce":"${NONCE}","secret":"${'ab'.repeat(64)}"}`;
+
+test('an ask for the list names its channel and a nonce, and may carry the secret its answer needs', async () => {
+  const { readListAsk, LIST_ASK_BYTES_MAX } = await import('../lib/holder.mjs');
+  assert.deepEqual(readListAsk(listAsk({ kind: 'manifest', channel: 'staging', nonce: NONCE })), { channel: 'staging', nonce: NONCE, secret: null });
+  const read = readListAsk(listAsk(VAULT_ASK));
+  assert.equal(read.channel, 'staging');
+  assert.equal(read.nonce, NONCE);
+  assert.equal(Buffer.from(read.secret).toString('hex'), 'ab'.repeat(64));
+  assert.equal(read.secret.length, 64);
+  // What is no such ask: another kind, no channel, a channel that is no name, no nonce or one that is not 16 bytes of hex, a secret that is not 64 bytes of hex, too long, not JSON.
+  const ok = { kind: 'manifest', channel: 'stable', nonce: NONCE };
+  for (const wrong of [{ ...ok, kind: 'hold' }, { kind: 'manifest', nonce: NONCE }, { ...ok, channel: 'Stable!' }, { ...ok, channel: '' }, { ...ok, channel: 7 },
+    { kind: 'manifest', channel: 'stable' }, { ...ok, nonce: 'ab' }, { ...ok, nonce: NONCE.toUpperCase() }, { ...ok, nonce: 5 },
+    { ...ok, secret: 'ab' }, { ...ok, secret: 'AB'.repeat(64) }, { ...ok, secret: 5 }, 'not json', '[]', 'null']) {
+    assert.equal(readListAsk(listAsk(wrong)), null, JSON.stringify(wrong));
+  }
+  assert.equal(readListAsk(listAsk({ ...ok, more: 'x'.repeat(LIST_ASK_BYTES_MAX) })), null);
+  assert.equal(readListAsk(null), null);
+  // An ask to hold is not read as one, and the other way round.
+  assert.equal(readAsk(listAsk(ok)), null);
+});
+
+const MANIFEST = { v: 1, channel: 'staging', sequence: 31, share: 0.22, holders: { need: 2, keys: ['uhCAk1', 'uhCAk2'] }, signature: { signer: 'did:flowsta:x', sig: 'abc' } };
+
+test('a node answers with the manifest it runs by and the nonce of the ask, for its own channel only', async () => {
+  const { listAnswer, LIST_BYTES_MAX } = await import('../lib/holder.mjs');
+  const answer = JSON.parse(Buffer.from(listAnswer(MANIFEST, 'staging', NONCE)).toString('utf8'));
+  assert.deepEqual(answer, { kind: 'manifest', nonce: NONCE, manifest: MANIFEST }, 'handed over as it was signed, nothing added or left out');
+  assert.equal(listAnswer(MANIFEST, 'stable', NONCE), null, 'never for a channel it does not run by');
+  assert.equal(listAnswer(null, 'staging', NONCE), null);
+  assert.equal(listAnswer('staging', 'staging', NONCE), null);
+  assert.equal(listAnswer({ ...MANIFEST, pad: 'x'.repeat(LIST_BYTES_MAX + 200) }, 'staging', NONCE), null, 'too long for a Vault to take');
+});
+
+test('answers are capped for one asker and over all askers', async () => {
+  const { mayAnswerList, newListAnswers, LIST_ANSWERS_A_MINUTE, LIST_ASKER_EVERY_MS } = await import('../lib/holder.mjs');
+  const T = 1_800_000_000_000;
+  const answers = newListAnswers();
+  assert.equal(mayAnswerList(answers, 'a', T), true);
+  assert.equal(mayAnswerList(answers, 'a', T + 1), false, 'the same asker again at once');
+  assert.equal(mayAnswerList(answers, 'a', T + LIST_ASKER_EVERY_MS - 1), false);
+  assert.equal(mayAnswerList(answers, 'a', T + LIST_ASKER_EVERY_MS), true);
+  // Many askers in one minute: no more than the cap are answered.
+  const flood = newListAnswers();
+  let answered = 0;
+  for (let i = 0; i < 2000; i++) if (mayAnswerList(flood, `asker-${i}`, T + i)) answered += 1;
+  assert.equal(answered, LIST_ANSWERS_A_MINUTE);
+  // An asker that was refused was not counted: within that same minute it is still not held to "once a minute",
+  // only to the cap over all, so it is answered as soon as the first answers are a minute old.
+  assert.equal(flood.last.has('asker-1999'), false);
+  assert.equal(mayAnswerList(flood, 'asker-1999', T + 60 * 1000), true);
+  assert.equal(mayAnswerList(flood, 'asker-0', T + 60 * 1000 + 1), true, 'and one answered a minute ago is answered again');
+  // What is remembered stays bounded by the cap, and a clock set back forgets and does not refuse for good.
+  assert.ok(flood.last.size <= LIST_ANSWERS_A_MINUTE && flood.recent.length <= LIST_ANSWERS_A_MINUTE);
+  const back = newListAnswers();
+  assert.equal(mayAnswerList(back, 'a', T), true);
+  assert.equal(mayAnswerList(back, 'a', T - 10 * 60 * 1000), true);
+});
+
+test('an ask as a Vault writes it is answered once, with its secret passed on; one that cannot be answered uses no cap', async () => {
+  const { answerListAsk, newListAnswers } = await import('../lib/holder.mjs');
+  const T = 1_800_000_000_000;
+  const answers = newListAnswers();
+  const answer = answerListAsk(answers, MANIFEST, listAsk(VAULT_ASK), 'vault', T);
+  assert.deepEqual(JSON.parse(Buffer.from(answer.signal).toString('utf8')), { kind: 'manifest', nonce: NONCE, manifest: MANIFEST });
+  assert.equal(Buffer.from(answer.secret).toString('hex'), 'ab'.repeat(64));
+  assert.equal(answerListAsk(answers, MANIFEST, listAsk(VAULT_ASK), 'vault', T + 5), null, 'the same asker again at once');
+  // Another channel, no manifest, not an ask: nothing goes back and nothing is counted.
+  const idle = newListAnswers();
+  assert.equal(answerListAsk(idle, MANIFEST, listAsk({ kind: 'manifest', channel: 'stable', nonce: NONCE }), 'x', T), null);
+  assert.equal(answerListAsk(idle, null, listAsk(VAULT_ASK), 'x', T), null);
+  assert.equal(answerListAsk(idle, MANIFEST, listAsk('not json'), 'x', T), null);
+  assert.equal(idle.last.size, 0);
+  assert.equal(idle.recent.length, 0);
+  assert.ok(answerListAsk(idle, MANIFEST, listAsk(VAULT_ASK), 'x', T), 'and that asker is still answered');
+});
