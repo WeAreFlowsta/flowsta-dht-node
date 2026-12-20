@@ -209,11 +209,16 @@ export function newListAnswers() {
   return { last: new Map(), recent: [] };
 }
 
-/** Whether `from` is answered now; when it is, the answer is counted. */
-export function mayAnswerList(answers, from, now) {
+/** Whether the caps leave room to answer `from` now. Nothing is counted. */
+function roomToAnswer(answers, from, now) {
   answers.recent = answers.recent.filter((at) => at > now - 60 * 1000 && at <= now);
   for (const [asker, at] of answers.last) if (at <= now - LIST_ASKER_EVERY_MS || at > now) answers.last.delete(asker);
-  if (answers.last.has(from) || answers.recent.length >= LIST_ANSWERS_A_MINUTE) return false;
+  return !answers.last.has(from) && answers.recent.length < LIST_ANSWERS_A_MINUTE;
+}
+
+/** Whether `from` is answered now; when it is, the answer is counted. */
+export function mayAnswerList(answers, from, now) {
+  if (!roomToAnswer(answers, from, now)) return false;
   answers.last.set(from, now);
   answers.recent.push(now);
   return true;
@@ -236,7 +241,7 @@ export function listAnswer(manifest, channel, nonce) {
 export function answerListAsk(answers, manifest, bytes, from, now) {
   const wants = readListAsk(bytes);
   if (!wants || !manifest || typeof manifest !== 'object' || manifest.channel !== wants.channel) return null;
-  if (answers.last.has(from) && !(answers.last.get(from) <= now - LIST_ASKER_EVERY_MS || answers.last.get(from) > now)) return null;
+  if (!roomToAnswer(answers, from, now)) return null;
   const signal = listAnswer(manifest, wants.channel, wants.nonce);
   if (!signal || !mayAnswerList(answers, from, now)) return null;
   return { signal, secret: wants.secret };

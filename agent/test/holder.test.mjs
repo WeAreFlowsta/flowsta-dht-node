@@ -160,7 +160,7 @@ test('answers are capped for one asker and over all askers', async () => {
 });
 
 test('an ask as a Vault writes it is answered once, with its secret passed on; one that cannot be answered uses no cap', async () => {
-  const { answerListAsk, newListAnswers } = await import('../lib/holder.mjs');
+  const { answerListAsk, newListAnswers, LIST_ANSWERS_A_MINUTE, LIST_BYTES_MAX } = await import('../lib/holder.mjs');
   const T = 1_800_000_000_000;
   const answers = newListAnswers();
   const answer = answerListAsk(answers, MANIFEST, listAsk(VAULT_ASK), 'vault', T);
@@ -174,5 +174,14 @@ test('an ask as a Vault writes it is answered once, with its secret passed on; o
   assert.equal(answerListAsk(idle, MANIFEST, listAsk('not json'), 'x', T), null);
   assert.equal(idle.last.size, 0);
   assert.equal(idle.recent.length, 0);
+  assert.equal(answerListAsk(idle, { ...MANIFEST, pad: 'x'.repeat(LIST_BYTES_MAX + 200) }, listAsk(VAULT_ASK), 'x', T), null, 'a manifest too long to hand over');
+  assert.equal(idle.last.size, 0);
+  assert.equal(idle.recent.length, 0);
   assert.ok(answerListAsk(idle, MANIFEST, listAsk(VAULT_ASK), 'x', T), 'and that asker is still answered');
+  // Over all askers: no more than the cap in a minute, and answered again in the next.
+  const flood = newListAnswers();
+  let answered = 0;
+  for (let i = 0; i < 1000; i++) if (answerListAsk(flood, MANIFEST, listAsk(VAULT_ASK), `asker-${i}`, T + i)) answered += 1;
+  assert.equal(answered, LIST_ANSWERS_A_MINUTE);
+  assert.ok(answerListAsk(flood, MANIFEST, listAsk(VAULT_ASK), 'late', T + 61 * 1000));
 });
