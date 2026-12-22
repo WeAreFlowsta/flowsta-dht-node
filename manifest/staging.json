@@ -57,10 +57,10 @@
     {
       "id": "holochain-0.7",
       "state": "serving",
-      "holochain": "0.7.1",
+      "holochain": "0.7.3",
       "conductor": {
-        "image": "us-docker.pkg.dev/flowsta-475001/public/flowsta-edgenode@sha256:1f0604bc2e26a6dd6f842c46334c0b9ebd26172a4e3b31dee6caeb6d49e4ad5b",
-        "build": "flowsta.4",
+        "image": "us-docker.pkg.dev/flowsta-475001/public/flowsta-edgenode@sha256:9597097a7ebb18c4dd2ab3905b9a4c26e24666421ebeb6dc24129d1355fe9399",
+        "build": "flowsta.1",
         "admin_port": 4445
       },
       "bootstrap": {
@@ -165,6 +165,12 @@
       "severity": "routine",
       "action": "notice",
       "text": "Agent 2.0.14: each conductor container carries the memory ceiling this manifest names for its node and line, set without a restart and kept when a conductor is created again. A ceiling is never set at or under the point where the size restart acts, and never lowered onto a running conductor that is already near it."
+    },
+    {
+      "id": "holochain-0-7-3",
+      "severity": "routine",
+      "action": "notice",
+      "text": "The 0.7 conductor moves to Holochain 0.7.3 as built by WeAreFlowsta/holochain-build (flowsta.1: the official 0.7.3 source with one patch, publishing waits for a remote peer). Upstream 0.7.3 carries the fixes the earlier patches made. The conductor's databases are brought forward on its first start and are not read by 0.7.1 again."
     }
   ],
   "memory_restart": {
