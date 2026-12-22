@@ -100,6 +100,14 @@ test('conductor config: the gossip cap goes only for a conductor build that need
     assert.match(c, new RegExp(`build ${build.replace('.', '\\.')}\\)`));
   }
   assert.doesNotMatch(render(gen('flowsta.4', '0.6.1')), /maxGossipOpBytes/);
+  // Holochain 0.7.3 needs none, as upstream ships it or from a build whose
+  // numbers have started again; 0.7.2 still does.
+  for (const build of [undefined, 'flowsta.1', 'flowsta.4']) {
+    assert.doesNotMatch(render(gen(build, '0.7.3')), /advanced|k2Gossip|maxGossipOpBytes/);
+    assert.doesNotMatch(render(gen(build, '0.8.0')), /maxGossipOpBytes/);
+  }
+  assert.match(render(gen(undefined, '0.7.2')), /maxGossipOpBytes: 1048576/);
+  assert.match(render(gen('flowsta.1', '0.7.2')), /maxGossipOpBytes: 1048576/);
 });
 
 test('conductor config: 0.6 keeps signal_url, 0.7 has none and carries request_timeout_s + db_sync_level', () => {

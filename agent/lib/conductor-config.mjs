@@ -15,7 +15,8 @@
  *      another conductor only through the comparison of DHT sectors, which
  *      skips any batch larger than the cap. A conductor built by
  *      WeAreFlowsta/holochain-build from `flowsta.4` on answers an offer of
- *      any size, so it runs without the cap. The manifest names the build
+ *      any size, so it runs without the cap, and so does every Holochain
+ *      0.7.3 conductor (the fix is upstream's there). The manifest names the build
  *      (`conductor.build`) beside the image, so the two change together and
  *      a rollback to the old container brings its capped config back.
  */
@@ -23,13 +24,22 @@
 /** The 0.7 gossip cap, in bytes (the same value the apps use). */
 export const GOSSIP_OP_BYTES_07 = 1048576;
 
-/** The first holochain-build release whose conductor needs no gossip cap. */
+/** The first holochain-build release of Holochain 0.7.1 whose conductor needs no gossip cap. */
 export const FIRST_BUILD_WITHOUT_CAP = 4;
 export const BUILD_NAME = /^flowsta\.(\d{1,4})$/;
 
-/** Whether a generation's conductor must run with the gossip cap. */
+/**
+ * Whether a generation's conductor must run with the gossip cap. Only
+ * Holochain 0.7.0 to 0.7.2 as upstream ships them: 0.7.3 carries the fix
+ * itself (holochain/holochain#6062), whatever built it, and the build
+ * numbers of holochain-build start again with each upstream release.
+ */
 export function needsGossipCap(generation) {
   if (holochainLine(generation.holochain) === '0.6') return false;
+  const v = /^(\d+)\.(\d+)\.(\d+)/.exec(generation.holochain);
+  if (!v) throw new Error(`bad holochain version "${generation.holochain}"`);
+  const [major, minor, patch] = v.slice(1).map(Number);
+  if (major > 0 || minor > 7 || (minor === 7 && patch >= 3)) return false;
   const m = BUILD_NAME.exec(generation.conductor?.build || '');
   return !(m && Number(m[1]) >= FIRST_BUILD_WITHOUT_CAP);
 }
