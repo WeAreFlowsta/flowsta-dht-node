@@ -59,7 +59,7 @@
       "state": "serving",
       "holochain": "0.7.3",
       "conductor": {
-        "image": "us-docker.pkg.dev/flowsta-475001/public/flowsta-edgenode@sha256:9597097a7ebb18c4dd2ab3905b9a4c26e24666421ebeb6dc24129d1355fe9399",
+        "image": "us-docker.pkg.dev/flowsta-475001/public/flowsta-edgenode@sha256:de580b3cc7d27cfd53c32fd439b2428bc4530ce19942ae1ad527e92a22de76d8",
         "build": "flowsta.1",
         "admin_port": 4445
       },
@@ -171,6 +171,12 @@
       "severity": "routine",
       "action": "notice",
       "text": "The 0.7 conductor moves to Holochain 0.7.3 as built by WeAreFlowsta/holochain-build (flowsta.1: the official 0.7.3 source with one patch, publishing waits for a remote peer). Upstream 0.7.3 carries the fixes the earlier patches made. The conductor's databases are brought forward on its first start and are not read by 0.7.1 again."
+    },
+    {
+      "id": "holochain-0-7-3-test-conductor",
+      "severity": "routine",
+      "action": "notice",
+      "text": "Staging only, a test: the 0.7 conductor is a test build of WeAreFlowsta/holochain-build (branch validation-wait-and-one-peer-get: 0.7.3 with patch 0003 and two patches under trial, the app validation wait grows when nothing can be validated, and a get that asks one peer asks the next when the first stays silent). Nothing another conductor can see changes; the databases open with flowsta.1 again."
     }
   ],
   "memory_restart": {
