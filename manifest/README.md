@@ -52,7 +52,7 @@ Image digests (2026-10-24, Cloud Build):
 | `flowsta-dht-node` (agent) | 2.0.19 (2026-12-20; `staging` only) | `sha256:2095c83eb0bd5262c8bf5d3c85652beabd71840b5590992f8343574a408cc8cb` |
 | `flowsta-dht-node` (agent) | 2.0.20 (2026-12-22; `staging` only; no gossip cap for a Holochain 0.7.3 conductor) | `sha256:bd009b3cffc8b7173c3448d03d22dadfdbf8634ba2d3bab569e941cebcc65fff` |
 | `flowsta-edgenode` | hc0.7.3-flowsta.1 (2026-12-22) | `sha256:9597097a7ebb18c4dd2ab3905b9a4c26e24666421ebeb6dc24129d1355fe9399` |
-| `flowsta-edgenode` | hc0.7.3-test-20261224 (`staging` only, a test build, not a release) | `sha256:2946f26872f9d4cb24af970bbcc33487085d802ac5f029631d8da9bf3feb30f6` |
+| `flowsta-edgenode` | hc0.7.3-test-20261224b (`staging` only, a test build, not a release) | `sha256:de580b3cc7d27cfd53c32fd439b2428bc4530ce19942ae1ad527e92a22de76d8` |
 
 **Channels and who signs them (2026-10-24).** `stable`: Team Flowsta's identity in the Vault, nothing else. `staging` and `proofpoll`: a local key on the release machine, trusted by the staging API (`NODE_MANIFEST_SIGNER_DID`) and by each node's `MANIFEST_SIGNER_DID`, until the Vault signs manifests itself; both channels are published through the staging API meanwhile. ProofPoll bundles come from the ProofPoll repository at its release tag (sha256-verified by the agent before install).
 
