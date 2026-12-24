@@ -176,7 +176,7 @@
       "id": "holochain-0-7-3-test-conductor",
       "severity": "routine",
       "action": "notice",
-      "text": "Staging only, a test: the 0.7 conductor is a test build of WeAreFlowsta/holochain-build (branch validation-wait-and-one-peer-get: 0.7.3 with patch 0003 and two patches under trial, the app validation wait grows when nothing can be validated, and a get that asks one peer asks the next when the first stays silent). This build also logs two things for diagnosis: a request that had no answer in time, and an incoming request ignored at the limit of requests handled at once. Nothing another conductor can see changes; the databases open with flowsta.1 again."
+      "text": "Staging only, a test: the 0.7 conductor is a diagnostic build of WeAreFlowsta/holochain-build (0.7.3 with patch 0003 and two patches under trial: the app validation wait grows when nothing can be validated, and a get that asks one peer asks the next when the first stays silent), plus two added log lines. Nothing another conductor can see changes; the databases open with flowsta.1 again."
     }
   ],
   "memory_restart": {
