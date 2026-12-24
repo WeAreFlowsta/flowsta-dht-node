@@ -51,6 +51,7 @@ Image digests (2026-10-24, Cloud Build):
 | `flowsta-dht-node` (agent) | 2.0.18 (2026-12-14; `staging` only) | `sha256:2f33294cff43009734c2890e88a8d1f120aae696d7290ff7e9fc55e6b0c4a8ba` |
 | `flowsta-dht-node` (agent) | 2.0.19 (2026-12-20; `staging` only) | `sha256:2095c83eb0bd5262c8bf5d3c85652beabd71840b5590992f8343574a408cc8cb` |
 | `flowsta-dht-node` (agent) | 2.0.20 (2026-12-22; `staging` only; no gossip cap for a Holochain 0.7.3 conductor) | `sha256:bd009b3cffc8b7173c3448d03d22dadfdbf8634ba2d3bab569e941cebcc65fff` |
+| `flowsta-dht-node` (agent) | 2.0.21 (2026-12-24; `staging` only; the `CONDUCTOR_REQUEST_LIMIT` setting) | `sha256:39928b72ca71deb3b5201e76937bc5a0d98c3b64e7c0a05ffc0fb4624e26a18a` |
 | `flowsta-edgenode` | hc0.7.3-flowsta.1 (2026-12-22) | `sha256:9597097a7ebb18c4dd2ab3905b9a4c26e24666421ebeb6dc24129d1355fe9399` |
 | `flowsta-edgenode` | hc0.7.3-test-20261224b (`staging` only, a test build, not a release) | `sha256:de580b3cc7d27cfd53c32fd439b2428bc4530ce19942ae1ad527e92a22de76d8` |
 
