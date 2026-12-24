@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planActions, legacyDataMount, actionableAdvisories, GENERATION_LABEL, CONFIG_LABEL } from '../lib/plan.mjs';
 import { parseWindow, inWindow } from '../lib/window.mjs';
-import { renderConductorConfig, carryOverFromConfig, DEFAULT_ALLOWED_ORIGINS } from '../lib/conductor-config.mjs';
+import { renderConductorConfig, carryOverFromConfig, DEFAULT_ALLOWED_ORIGINS, takesRequestLimit, parseRequestLimit } from '../lib/conductor-config.mjs';
 import { conductorContainerSpec } from '../lib/docker.mjs';
 import { tarOfFile, filesOfTar } from '../lib/tar.mjs';
 
@@ -108,6 +108,24 @@ test('conductor config: the gossip cap goes only for a conductor build that need
   }
   assert.match(render(gen(undefined, '0.7.2')), /maxGossipOpBytes: 1048576/);
   assert.match(render(gen('flowsta.1', '0.7.2')), /maxGossipOpBytes: 1048576/);
+});
+
+test('conductor config: the request limit is written only when set, and only for a conductor that reads it', () => {
+  const gen = (holochain) => ({ id: 'g', holochain, conductor: { admin_port: 4445 }, bootstrap: { url: 'https://bootstrap-7.flowsta.com' } });
+  const render = (holochain, requestLimit) => renderConductorConfig(gen(holochain), { authBootstrap: 'AAA', requestLimit });
+  // Unset: Holochain's own default, nothing written.
+  for (const v of ['0.6.1', '0.7.1', '0.7.3', '0.8.0']) assert.doesNotMatch(render(v), /incoming_request_concurrency_limit|db_max_readers/);
+  // Set: 0.7.3 and later carry it, with three more readers.
+  for (const v of ['0.7.3', '0.7.4', '0.8.0', '1.0.0']) assert.match(render(v, 13), /\ndb_sync_level: Normal\n\nincoming_request_concurrency_limit: 13\ndb_max_readers: 16\n\ntracing_override/);
+  // An older conductor refuses a setting it does not know: never written.
+  for (const v of ['0.6.1', '0.7.0', '0.7.1', '0.7.2']) assert.doesNotMatch(render(v, 13), /incoming_request_concurrency_limit|db_max_readers/);
+  assert.equal(takesRequestLimit(gen('0.7.3')), true);
+  assert.equal(takesRequestLimit(gen('0.7.2')), false);
+  assert.equal(parseRequestLimit(undefined), null);
+  assert.equal(parseRequestLimit(''), null);
+  assert.equal(parseRequestLimit(' 13 '), 13);
+  assert.equal(parseRequestLimit('128'), 128);
+  for (const bad of ['0', '129', '-1', '1.5', 'many', '1e2']) assert.throws(() => parseRequestLimit(bad), /CONDUCTOR_REQUEST_LIMIT/);
 });
 
 test('conductor config: 0.6 keeps signal_url, 0.7 has none and carries request_timeout_s + db_sync_level', () => {
