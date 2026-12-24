@@ -241,6 +241,7 @@ Create a `.env` file in the repo root:
 | `CONDUCTOR_ENV` | No | none | glibc malloc settings for the conductor containers, `;`-separated (`GLIBC_TUNABLES`, `MALLOC_ARENA_MAX`, `MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_`, `MALLOC_TOP_PAD_` only). Counts in the conductor's config hash: changing it replaces the conductor in the window |
 | `CONDUCTOR_ENV_FOR` | No | `holochain-0.7` | The generations `CONDUCTOR_ENV` applies to, comma-separated |
 | `CONDUCTOR_ALLOWED_ORIGINS` | No | `flowsta-agent,flowsta-auth-api` | Origins the conductor's admin interface answers (comma-separated); add your own tools here |
+| `CONDUCTOR_REQUEST_LIMIT` | No | Holochain's own (5 on a machine with up to 4 processors) | How many data requests from other peers a conductor answers at once, from 1 to 128; the rest are left unanswered. Holochain 0.7.3 and later; the conductor's database readers are set three above it. A higher number uses more memory. Changing it restarts the conductors |
 | `AGENT_IMAGE` | No | the published agent image | Only for developing the agent itself |
 | `DRY_RUN` | No | `0` | Set `1` to plan and log only; the agent changes nothing. Useful for the first start on an existing node |
 | `MANIFEST_SIGNER_DID` | No | Team Flowsta's DID | Only for Flowsta's own test channels |

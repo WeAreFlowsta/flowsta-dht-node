@@ -49,6 +49,7 @@
  *   CONDUCTOR_ENV             glibc malloc settings for the conductors, `;`-separated (lib/conductor-env.mjs)
  *   CONDUCTOR_ENV_FOR         the generations CONDUCTOR_ENV applies to (default holochain-0.7)
  *   CONDUCTOR_ALLOWED_ORIGINS admin-interface origins, comma-separated (default flowsta-agent,flowsta-auth-api)
+ *   CONDUCTOR_REQUEST_LIMIT   data requests from other peers answered at once (default: Holochain's own; 0.7.3 and later)
  *   LEGACY_CONDUCTOR_NAMES    containers the agent may adopt (default flowsta-conductor,holochain-conductor)
  *   LEGACY_DATA_VOLUMES       volumes of an already-removed conductor the agent may adopt
                              (default flowsta-dht-node_conductor-data,holochain-data,holochain-conductor-data)
@@ -65,7 +66,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Docker, conductorContainerSpec } from './lib/docker.mjs';
 import { verifyManifest, DEFAULT_SIGNER_DID } from './lib/manifest.mjs';
-import { DEFAULT_ALLOWED_ORIGINS } from './lib/conductor-config.mjs';
+import { DEFAULT_ALLOWED_ORIGINS, parseRequestLimit } from './lib/conductor-config.mjs';
 import { planActions, legacyDataMount, actionableAdvisories, containerNameFor, dataVolumeFor, MANAGED_LABEL, GENERATION_LABEL, CONFIG_LABEL, IMAGE_LABEL, SEQUENCE_LABEL } from './lib/plan.mjs';
 import { parseWindow, inWindow } from './lib/window.mjs';
 import { renderConductorConfig, carryOverFromConfig } from './lib/conductor-config.mjs';
@@ -115,6 +116,7 @@ const cfg = {
   version: env.AGENT_VERSION || 'dev',
   dryRun: env.DRY_RUN === '1',
   allowedOrigins: env.CONDUCTOR_ALLOWED_ORIGINS || DEFAULT_ALLOWED_ORIGINS,
+  requestLimit: parseRequestLimit(env.CONDUCTOR_REQUEST_LIMIT),
   memoryBytes: parseSize(env.CONDUCTOR_MEMORY),
   memorySwapBytes: parseSize(env.CONDUCTOR_MEMORY_SWAP),
   conductorEnv: parseConductorEnv(env.CONDUCTOR_ENV),
@@ -287,7 +289,7 @@ function desiredFrom(manifest, auth) {
   return {
     agentImage: manifest.agent.image,
     generations: manifest.generations.map((g) => {
-      const config = renderConductorConfig(g, { ...auth, allowedOrigins: cfg.allowedOrigins });
+      const config = renderConductorConfig(g, { ...auth, allowedOrigins: cfg.allowedOrigins, requestLimit: cfg.requestLimit });
       const conductorEnv = cfg.conductorEnvFor.includes(g.id) ? cfg.conductorEnv : [];
       return { id: g.id, state: g.state, image: g.conductor.image, adminPort: g.conductor.admin_port, config, configSha: configShaOf(config, conductorEnv), env: conductorEnv, adopts: g.adopts_legacy_conductor === true, dnas: g.dnas, holochain: g.holochain, limit: limitFor(manifest, cfg.label, g.id) };
     }),

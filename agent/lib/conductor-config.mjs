@@ -43,6 +43,27 @@ export function needsGossipCap(generation) {
   const m = BUILD_NAME.exec(generation.conductor?.build || '');
   return !(m && Number(m[1]) >= FIRST_BUILD_WITHOUT_CAP);
 }
+/**
+ * Whether this generation's conductor reads `incoming_request_concurrency_limit`:
+ * Holochain 0.7.3 and later. An older conductor refuses a config with a
+ * setting it does not know, so it is never written for one.
+ */
+export function takesRequestLimit(generation) {
+  const v = /^(\d+)\.(\d+)\.(\d+)/.exec(generation.holochain);
+  if (!v) throw new Error(`bad holochain version "${generation.holochain}"`);
+  const [major, minor, patch] = v.slice(1).map(Number);
+  return major > 0 || minor > 7 || (minor === 7 && patch >= 3);
+}
+
+/** CONDUCTOR_REQUEST_LIMIT as a number, or null when unset. From 1 to 128. */
+export function parseRequestLimit(text) {
+  if (text == null || String(text).trim() === '') return null;
+  if (!/^\d{1,3}$/.test(String(text).trim())) throw new Error(`bad CONDUCTOR_REQUEST_LIMIT "${text}": a whole number from 1 to 128`);
+  const n = Number(String(text).trim());
+  if (n < 1 || n > 128) throw new Error(`bad CONDUCTOR_REQUEST_LIMIT "${text}": a whole number from 1 to 128`);
+  return n;
+}
+
 export function holochainLine(version) {
   const m = /^(\d+)\.(\d+)/.exec(version);
   if (!m) throw new Error(`bad holochain version "${version}"`);
@@ -57,7 +78,7 @@ export function holochainLine(version) {
  */
 export const DEFAULT_ALLOWED_ORIGINS = 'flowsta-agent,flowsta-auth-api';
 
-export function renderConductorConfig(generation, { authBootstrap, authRelay, tracing = 'info,kitsune2=info', dataRoot = '/data/holochain', lairRoot, allowedOrigins = DEFAULT_ALLOWED_ORIGINS }) {
+export function renderConductorConfig(generation, { authBootstrap, authRelay, tracing = 'info,kitsune2=info', dataRoot = '/data/holochain', lairRoot, allowedOrigins = DEFAULT_ALLOWED_ORIGINS, requestLimit = null }) {
   lairRoot ||= `${dataRoot}/ks`;
   if (!/^(\*|[a-zA-Z0-9._:\/-]+(,[a-zA-Z0-9._:\/-]+)*)$/.test(allowedOrigins)) throw new Error(`bad allowed origins "${allowedOrigins}"`);
   const line = holochainLine(generation.holochain);
@@ -92,6 +113,11 @@ export function renderConductorConfig(generation, { authBootstrap, authRelay, tr
   lines.push(`data_root_path: ${yamlStr(dataRoot)}`, '');
   lines.push('keystore:', '  type: lair_server_in_proc', `  lair_root: ${yamlStr(lairRoot)}`, '');
   if (line !== '0.6') lines.push('db_sync_level: Normal', '');
+  // An operator's own limit on the data requests from other peers this
+  // conductor answers at once (CONDUCTOR_REQUEST_LIMIT). Left out, Holochain
+  // sets it from the machine's processors. The readers follow it as
+  // Holochain's own default does: three more, for its workflows.
+  if (requestLimit != null && takesRequestLimit(generation)) lines.push(`incoming_request_concurrency_limit: ${requestLimit}`, `db_max_readers: ${requestLimit + 3}`, '');
   lines.push(`tracing_override: ${yamlStr(tracing)}`, '');
   return lines.join('\n');
 }
