@@ -59,7 +59,7 @@
       "state": "serving",
       "holochain": "0.7.3",
       "conductor": {
-        "image": "us-docker.pkg.dev/flowsta-475001/public/flowsta-edgenode@sha256:8b5c36ac2025992ee8893bdc3296f4e9bb7d4630841d5516508ee110a7fe22cc",
+        "image": "us-docker.pkg.dev/flowsta-475001/public/flowsta-edgenode@sha256:56337d92ac3d868a61f516ba046bae09904efdd38e9647e0a607fe5c22ae533a",
         "build": "flowsta.1",
         "admin_port": 4445
       },
@@ -176,7 +176,7 @@
       "id": "holochain-0-7-3-test-conductor",
       "severity": "routine",
       "action": "notice",
-      "text": "Staging only, a test: the 0.7 conductor is a diagnostic build of WeAreFlowsta/holochain-build (0.7.3 with patch 0003 and two patches under trial: the app validation wait grows when nothing can be validated, and a get that asks one peer asks the next when the first stays silent), plus two added log lines. Nothing another conductor can see changes; the databases open with flowsta.1 again."
+      "text": "Staging only, a test: the 0.7 conductor is a test build of WeAreFlowsta/holochain-build (0.7.3 with patch 0003 and three patches under trial: the app validation wait grows when nothing can be validated, a get that asks one peer asks the next when the first stays silent, and no more than four data requests are sent to one peer at a time). Nothing another conductor can see changes but timing; the databases open with flowsta.1 again."
     }
   ],
   "memory_restart": {
