@@ -11,9 +11,11 @@
  * maintenance window and are verified; a failed change is rolled back to the
  * previous container. Every generation reports its health to the API.
  *
- * Two repairs it makes on its own: a conductor whose bootstrap
+ * Three repairs it makes on its own: a conductor whose bootstrap
  * registrations have been refused steadily for 30 minutes is restarted
- * (lib/registration.mjs), at most once in 6 hours; and, where the manifest's
+ * (lib/registration.mjs), at most once in 6 hours; a conductor whose queue of
+ * data requests has stayed full for 15 minutes, so that it answers no peer,
+ * is restarted (lib/answering.mjs), at most once in 2 hours and less often if it keeps happening; and, where the manifest's
  * `memory_restart` gives this node a slot, a conductor holding more than its
  * share of the VM's memory is restarted in that slot, at most once a day
  * (lib/memory.mjs). Where the manifest's `memory_limits` names this node, each
@@ -80,6 +82,7 @@ import { refreshCoordinators } from './lib/coordinators.mjs';
 import { verifyConductor, connectAdmin, isRunning } from './lib/verify.mjs';
 import { probeConductor } from '../updater/network-probe.mjs';
 import { putErrors, registrationVerdict } from './lib/registration.mjs';
+import { droppedRequests, answeringVerdict, READ_SECONDS, READ_LINES } from './lib/answering.mjs';
 import { memoryVerdict } from './lib/memory.mjs';
 import { limitFor, limitVerdict } from './lib/limits.mjs';
 import { readHost, containerMemory, parseSwapCurrent } from './lib/host.mjs';
@@ -598,6 +601,8 @@ async function applyAdvisories(manifest, desired, observed, isWindow) {
 // ── stuck registrations (any time; lib/registration.mjs) ────────────────────
 
 let lastRegistrationCheckAt = 0;
+/** Several times what a conductor writes in 31 minutes; a conductor flooding its log must not fill the agent's memory. */
+const REGISTRATION_READ_LINES = 100000;
 
 async function bootstrapAnswers(origin) {
   try {
@@ -618,7 +623,7 @@ async function registrationWatch(desired, observed) {
     try {
       const info = await docker.inspectContainer(c.id);
       const startedAt = Date.parse(info?.State?.StartedAt || '') || Date.now();
-      const text = await docker.logs(c.id, { since: nowUnix() - 31 * 60, tail: 'all', timestamps: true });
+      const text = await docker.logs(c.id, { since: nowUnix() - 31 * 60, tail: REGISTRATION_READ_LINES, timestamps: true });
       const g = (state.generations[gen.id] ||= {});
       const errors = putErrors(text);
       // For the report: refused registrations in the last 30 minutes.
@@ -637,6 +642,54 @@ async function registrationWatch(desired, observed) {
       persist();
     } catch (e) {
       log(`${gen.id}: registration check skipped (${e.message})`);
+    }
+  }
+}
+
+// ── data requests left unanswered (any time; lib/answering.mjs) ─────────────
+
+let lastAnsweringCheckAt = 0;
+
+async function answeringWatch(desired, observed) {
+  if (Date.now() - lastAnsweringCheckAt < 5 * 60 * 1000) return;
+  lastAnsweringCheckAt = Date.now();
+  for (const gen of desired.generations) {
+    if (gen.state === 'retired') continue;
+    const c = observed.managed.find((x) => x.labels[GENERATION_LABEL] === gen.id && x.running);
+    if (!c) continue;
+    try {
+      const info = await docker.inspectContainer(c.id);
+      const now = Date.now();
+      const startedAt = Date.parse(info?.State?.StartedAt || '') || now;
+      // A bounded read: a full queue writes thousands of lines a minute.
+      const text = await docker.logs(c.id, { since: nowUnix() - READ_SECONDS, tail: READ_LINES, timestamps: true });
+      const g = (state.generations[gen.id] ||= {});
+      const dropped = droppedRequests(text, { now });
+      const before = g.answering || {};
+      const v = answeringVerdict(dropped, {
+        now,
+        startedAt,
+        fullSince: before.full_since ? Date.parse(before.full_since) : null,
+        lastCheckAt: before.at ? Date.parse(before.at) : null,
+        restarts: (g.answeringRestarts || []).map((t) => Date.parse(t)),
+      });
+      g.answering = { dropped, full_since: v.fullSince ? new Date(v.fullSince).toISOString() : null, verdict: v.reason, at: new Date(now).toISOString() };
+      // Kept on disk when a run begins or ends, so an agent that starts again knows of it.
+      if (!!v.fullSince !== !!before.full_since) { if (v.fullSince) log(`${gen.id}: ${v.reason}`); persist(); }
+      if (!v.restart) continue;
+      if (cfg.dryRun) { log(`DRY RUN: would restart ${gen.id}: ${v.reason}`); continue; }
+      log(`${gen.id}: restarting the conductor: ${v.reason}`);
+      // Written down before the restart: an agent that stops during it must not make another on its return.
+      g.lastAnsweringRestart = new Date().toISOString();
+      g.answeringRestarts = [...(g.answeringRestarts || []), g.lastAnsweringRestart].slice(-8);
+      g.answering.full_since = null;
+      remember(state, { event: 'answering_restart', generation: gen.id, reason: v.reason });
+      persist();
+      await docker.request('POST', `/containers/${c.id}/restart?t=90`, { timeoutMs: 150000 });
+      // One conductor per check of this watch: the other line waits five minutes.
+      break;
+    } catch (e) {
+      log(`${gen.id}: data request check skipped (${e.message})`);
     }
   }
 }
@@ -950,6 +1003,10 @@ async function report(desired, observed) {
         put_errors_30m: g.putErrors30m ?? null,
         last_registration_restart: g.lastRegistrationRestart || null,
         last_memory_restart: g.lastMemoryRestart || null,
+        // Data requests dropped because the queue was full, in the last check's read (agent 2.0.22).
+        dropped_requests: g.answering?.dropped ?? null,
+        requests_full_since: g.answering?.full_since || null,
+        last_answering_restart: g.lastAnsweringRestart || null,
         memory_verdict: g.memory?.verdict || null,
         // The container's ceiling as Docker holds it (agent 2.0.14); null = none.
         memory_limit_bytes: info?.HostConfig?.Memory || null,
@@ -1013,6 +1070,8 @@ async function tick() {
     await upkeep(desired, after);
     step('the registration check');
     await registrationWatch(desired, after);
+    step('the data request check');
+    await answeringWatch(desired, after);
     step('the memory check');
     await memoryWatch(manifest, desired, after);
     step('the memory ceilings');
