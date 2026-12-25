@@ -306,6 +306,14 @@ which the status page lists with whether they were applied. Security
 advisories may act outside the window unless you set
 `SECURITY_UPDATES_ANYTIME=0`.
 
+The agent also restarts a conductor by itself, at any hour, in two
+cases where the node looks healthy and is not: its registrations with
+the bootstrap server have been refused steadily for 30 minutes (at most
+once in 6 hours), or its queue of data requests from other peers has
+stayed full for 15 minutes, so that it answers none of them (at most
+once in 2 hours, and less often if it keeps happening). Each one is written to the agent's log and listed on
+the status page.
+
 Old DNA versions and retired generations are kept on purpose: your
 node keeps serving history for peers on older versions, and the agent
 never deletes a data volume.
