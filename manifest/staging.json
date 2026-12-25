@@ -59,8 +59,8 @@
       "state": "serving",
       "holochain": "0.7.3",
       "conductor": {
-        "image": "us-docker.pkg.dev/flowsta-475001/public/flowsta-edgenode@sha256:de580b3cc7d27cfd53c32fd439b2428bc4530ce19942ae1ad527e92a22de76d8",
-        "build": "flowsta.1",
+        "image": "us-docker.pkg.dev/flowsta-475001/public/flowsta-edgenode@sha256:0731718d485f5967925fbfab65ef510ee6d40dc39e4761cbcf1436c7156040a9",
+        "build": "flowsta.2",
         "admin_port": 4445
       },
       "bootstrap": {
