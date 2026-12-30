@@ -141,7 +141,8 @@
   ],
   "memory_restart": {
     "generations": [
-      "holochain-0.7"
+      "holochain-0.7",
+      "holochain-0.6"
     ],
     "share": 0.45,
     "urgent_share": 0.6,
@@ -149,6 +150,12 @@
       "europe-dht": "05:20",
       "singapore-dht": "05:50",
       "europe-dht-2": "04:50"
+    },
+    "lines": {
+      "holochain-0.6": {
+        "share": 0.22,
+        "urgent_share": 0.25
+      }
     }
   },
   "memory_limits": {
