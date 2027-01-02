@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ASK_BYTES_MAX, ASK_MAX, ASKERS_MAX, HOLD_AGAIN_MS, MISS_MS, PER_ASKER_MAX, ROUND_MAX, WAIT_MS, WAITING_MAX, ask, keyOf, markRound, newHolder, nextRound, readAsk, recordOf, waitingCount } from '../lib/holder.mjs';
+import { ASK_BYTES_MAX, ASK_MAX, ASKERS_MAX, HOLD_AGAIN_MS, HOLD_EVERY_MS, MISS_MS, PER_ASKER_MAX, ROUND_MAX, ROUND_SOONEST_MS, ROUNDS_KEPT_FIRST, ROUNDS_KEPT_MAX, WAIT_MS, WAITING_MAX, ask, beginRound, keyOf, markRound, newHolder, nextRound, readAsk, recordOf, roundDue, waitingCount } from '../lib/holder.mjs';
 
 // A record's hash: 39 bytes. `n` tells them apart.
 const record = (n) => { const bytes = new Uint8Array(39); bytes[0] = 132; bytes[1] = 41; bytes[2] = 36; bytes[3] = n & 255; bytes[4] = (n >> 8) & 255; bytes[5] = (n >> 16) & 255; return bytes; };
@@ -34,12 +34,73 @@ test('each record goes into a round once, and leaves when it is held', () => {
   // The node had only the first two: the third sits out, then has its turn again.
   markRound(holder, first, [record(1), record(2)], 3);
   assert.deepEqual(nextRound(holder, 4), [], 'not here a moment ago: it sits out');
-  assert.deepEqual(keys(nextRound(holder, 3 + MISS_MS - 60000)), keys([record(3)]), 'the round after next at the latest');
+  assert.deepEqual(keys(nextRound(holder, 3 + MISS_MS[0])), keys([record(3)]), 'it may have been on its way: soon again');
   assert.equal(ask(holder, 'c', [record(1)], 5), false, 'held already: not held twice');
   assert.equal(ask(holder, 'c', [record(1)], 3 + HOLD_AGAIN_MS), true, 'held long ago: held again, so its word can be found');
   markRound(holder, [record(3), record(1)], [record(3), record(1)], 3 + HOLD_AGAIN_MS);
   assert.deepEqual(nextRound(holder, 4 + HOLD_AGAIN_MS), []);
   assert.equal(waitingCount(holder), 0);
+});
+
+test('a round comes soon after an ask, and no more of them over a day than one every ten minutes', () => {
+  const MINUTE = 60 * 1000;
+  const holder = newHolder();
+  // One day of an agent that looks each minute, from `start`; `asks` gives what is asked in a minute.
+  const day = (start, asks) => {
+    const at = [];
+    for (let minute = 0; minute < 24 * 60; minute += 1) {
+      const now = start + minute * MINUTE;
+      for (const n of asks(minute)) ask(holder, `asker-${n}`, [record(n)], now - 1000);
+      if (!roundDue(holder, now)) continue;
+      beginRound(holder, now);
+      const round = nextRound(holder, now);
+      assert.ok(round.length > 0, 'a round has something in it');
+      markRound(holder, round, round, now);
+      at.push(minute);
+    }
+    return at;
+  };
+  // Nothing asked: nothing written. Something now and then: in the next look.
+  assert.deepEqual(day(0, () => []), []);
+  assert.deepEqual(day(24 * 60 * MINUTE, (minute) => (minute % 60 === 7 ? [minute] : [])), Array.from({ length: 24 }, (_, hour) => hour * 60 + 7));
+  // Something new every minute: the kept rounds go first, then one every ten minutes, and everything is held.
+  const busy = day(48 * 60 * MINUTE, (minute) => [100000 + minute]);
+  assert.ok(busy.length <= 24 * 6 + ROUNDS_KEPT_MAX && busy.length >= 24 * 6, `${busy.length}`);
+  assert.deepEqual(busy.slice(0, 5), [0, 1, 2, 3, 4]);
+  assert.equal(Math.max(...busy.slice(1).map((minute, i) => minute - busy[i])), HOLD_EVERY_MS / MINUTE, 'never longer than before');
+});
+
+test('a round is not had for nothing', () => {
+  const holder = newHolder();
+  ask(holder, 'a', [record(1)], 0);
+  assert.equal(roundDue(holder, 0), true);
+  beginRound(holder, 0);
+  // Not here yet: it sits out, comes back soon, and then less and less often.
+  const turns = [];
+  markRound(holder, nextRound(holder, 0), [], 0);
+  for (let now = 60000; now <= WAIT_MS + 60000; now += 60000) {
+    if (!roundDue(holder, now)) continue;
+    beginRound(holder, now);
+    turns.push(now / 60000);
+    markRound(holder, nextRound(holder, now), [], now);
+  }
+  assert.deepEqual(turns.slice(0, 2), [1, 10], 'the two it starts with, then one in ten minutes');
+  assert.ok(turns.length <= 6 && MISS_MS.every((ms, i) => i === 0 || ms > MISS_MS[i - 1]));
+  // One that starts again and again has little to write with, and two rounds never come close together.
+  const fresh = newHolder();
+  for (let n = 0; n < 10; n += 1) ask(fresh, `b-${n}`, [record(n)], 0);
+  beginRound(fresh, 1000);
+  assert.equal(roundDue(fresh, 1000 + ROUND_SOONEST_MS - 1), false);
+  assert.equal(roundDue(fresh, 1000 + ROUND_SOONEST_MS), true);
+  for (let n = 1; n < ROUNDS_KEPT_FIRST; n += 1) beginRound(fresh, 1000);
+  assert.equal(roundDue(fresh, 5 * 60000), false, 'none left');
+  // A clock set back gives nothing and stops nothing.
+  const back = newHolder();
+  ask(back, 'a', [record(1)], 0);
+  assert.equal(roundDue(back, 100 * HOLD_EVERY_MS), false, 'that ask is long over');
+  ask(back, 'a', [record(2)], 50);
+  assert.equal(roundDue(back, 50), true);
+  assert.equal(back.kept, ROUNDS_KEPT_FIRST);
 });
 
 test('a round is shared between askers, so a flood delays and never crowds out', () => {
