@@ -4,8 +4,9 @@
  * A record on the signing network carries its writer's own clock. A node
  * gives its word that it held the record by a time of the node's own: a
  * writer asks (a direct signal on the signing network, JSON: `{ "kind":
- * "hold", "records": ["u..."] }`), the node collects what it was asked, and every ten
- * minutes writes one record listing what it holds of it.
+ * "hold", "records": ["u..."] }`), the node collects what it was asked, and
+ * writes one record listing what it holds of it: within a minute or two
+ * while few ask, and one every ten minutes when many do (see `roundDue`).
  *
  * This file is the collecting, with no conductor in it: who asked for
  * what, each record once, room shared between askers, and what goes into
@@ -27,8 +28,16 @@ export const ASKERS_MAX = 2048;
 export const WAITING_MAX = 16384;
 /** A record asked for and still not here after this long is let go. */
 export const WAIT_MS = 60 * 60 * 1000;
-/** A record that was not here sits out this long (one round), then twice, then four times. */
-export const MISS_MS = 10 * 60 * 1000;
+/** A round for every ten minutes, over time: a node's chain stays short, and a reader looks only so far back on it. */
+export const HOLD_EVERY_MS = 10 * 60 * 1000;
+/** The rounds not used are kept, up to this many, and may come sooner. */
+export const ROUNDS_KEPT_MAX = 12;
+/** What a node starts with: one that restarts again and again writes little more than one that does not. */
+export const ROUNDS_KEPT_FIRST = 2;
+/** Rounds are this far apart at least (a little under the agent's minute, so none of its turns is missed by a moment). */
+export const ROUND_SOONEST_MS = 55 * 1000;
+/** How long a record that was not here sits out, the first time, the second, and so on: soon at first, since it may just be on its way. */
+export const MISS_MS = [50 * 1000, 170 * 1000, 9 * 60 * 1000, 19 * 60 * 1000, 39 * 60 * 1000];
 /** How many records already held are remembered, so an ask repeated is not held twice. */
 export const HELD_REMEMBERED = 20000;
 /** A record held this long ago is held again when asked: its first word may be too far back on the chain to find. */
@@ -71,7 +80,33 @@ export function readAsk(bytes) {
 export function newHolder() {
   // waiting: asker (text) -> Map(record key -> { record, since, notBefore, misses }), oldest first.
   // held: record key -> when. turn: where the next round starts among the askers.
-  return { waiting: new Map(), held: new Map(), turn: 0 };
+  // kept: the rounds it may have now (see `roundDue`), as counted at `countedAt`. lastRound: when one began.
+  return { waiting: new Map(), held: new Map(), turn: 0, kept: ROUNDS_KEPT_FIRST, countedAt: null, lastRound: null };
+}
+
+/**
+ * Whether a round begins now: something waits that has its turn, the last
+ * one is not just past, and a round is left. Ten minutes give one round,
+ * and up to ROUNDS_KEPT_MAX not used are kept: an ask on a quiet network
+ * is answered at once, and however much is asked, no more rounds come over
+ * a day than one every ten minutes, and those few.
+ */
+export function roundDue(holder, now) {
+  // A clock set back starts the count again and never adds to it.
+  if (holder.countedAt === null || holder.countedAt > now) holder.countedAt = now;
+  const more = Math.floor((now - holder.countedAt) / HOLD_EVERY_MS);
+  holder.kept = Math.min(ROUNDS_KEPT_MAX, holder.kept + more);
+  holder.countedAt += more * HOLD_EVERY_MS;
+  if (holder.kept < 1) return false;
+  if (holder.lastRound !== null && holder.lastRound <= now && now - holder.lastRound < ROUND_SOONEST_MS) return false;
+  for (const mine of holder.waiting.values()) for (const entry of mine.values()) if (entry.notBefore <= now && now - entry.since <= WAIT_MS) return true;
+  return false;
+}
+
+/** A round begins: it is used up whether or not anything is held in it. */
+export function beginRound(holder, now) {
+  holder.kept = Math.max(0, holder.kept - 1);
+  holder.lastRound = now;
 }
 
 /** Takes an ask from `from` (text naming the asker). True when anything was added. */
@@ -137,7 +172,7 @@ export function nextRound(holder, now) {
 /**
  * After a round: of the records `asked`, those in `here` are held and
  * nobody waits for them any more; the rest were not here, and each sits
- * out one round, then two, then four. `now` is when the round began.
+ * out for a while (MISS_MS). `now` is when the round began.
  */
 export function markRound(holder, asked, here, now) {
   const held = new Set(here.map(keyOf));
@@ -151,7 +186,7 @@ export function markRound(holder, asked, here, now) {
     for (const [key, entry] of mine) {
       if (held.has(key)) mine.delete(key);
       // Only an entry that had its turn this round missed; one that was sitting out did not.
-      else if (missed.has(key) && entry.notBefore <= now) { entry.misses += 1; entry.notBefore = now + MISS_MS * 2 ** Math.min(entry.misses - 1, 2) - 60000; }
+      else if (missed.has(key) && entry.notBefore <= now) { entry.notBefore = now + MISS_MS[Math.min(entry.misses, MISS_MS.length - 1)]; entry.misses += 1; }
     }
     if (!mine.size) holder.waiting.delete(from);
   }

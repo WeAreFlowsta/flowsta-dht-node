@@ -75,9 +75,9 @@ import { renderConductorConfig, carryOverFromConfig } from './lib/conductor-conf
 import { tarOfFile, filesOfTar } from './lib/tar.mjs';
 import { loadState, saveState, remember } from './lib/state.mjs';
 import { reconcileDnas, appIdKey } from './lib/dnas.mjs';
-import { openHolding, HOLD_EVERY_MS, within } from './lib/hold-loop.mjs';
+import { openHolding, within } from './lib/hold-loop.mjs';
 import { stuckFor, STUCK_MINUTES } from './lib/watchdog.mjs';
-import { newHolder } from './lib/holder.mjs';
+import { beginRound, newHolder, roundDue } from './lib/holder.mjs';
 import { refreshCoordinators } from './lib/coordinators.mjs';
 import { verifyConductor, connectAdmin, isRunning } from './lib/verify.mjs';
 import { probeConductor } from '../updater/network-probe.mjs';
@@ -815,7 +815,7 @@ async function holdWatch(desired, observed) {
       if (mine?.holding) { const was = mine.holding; mine.holding = null; await within(was.close(), HOLD_CLOSE_MS, 'closing').catch(() => {}); }
       continue;
     }
-    if (!mine) { mine = { holder: newHolder(), holding: null, lastRound: Date.now(), retryAt: 0, waits: null }; holdings.set(gen.id, mine); }
+    if (!mine) { mine = { holder: newHolder(), holding: null, retryAt: 0, waits: null }; holdings.set(gen.id, mine); }
     try {
       if (!mine.holding) {
         if (Date.now() < mine.retryAt) continue;
@@ -837,8 +837,8 @@ async function holdWatch(desired, observed) {
       // A conductor that restarted between ticks took the connection with it, and a
       // dead connection hears no asks: this call is what notices.
       await mine.holding.alive();
-      if (Date.now() - mine.lastRound >= HOLD_EVERY_MS) {
-        mine.lastRound = Date.now();
+      if (roundDue(mine.holder, Date.now())) {
+        beginRound(mine.holder, Date.now());
         await within(mine.holding.round(), HOLD_ROUND_MS, 'a round of holding');
       }
     } catch (e) {

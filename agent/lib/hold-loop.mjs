@@ -3,7 +3,7 @@
  *
  * For one conductor: find the signing app, open an app connection to it,
  * let anyone on that network send this node a direct signal (one grant,
- * written once), take each ask as it arrives, and every ten minutes ask
+ * written once), take each ask as it arrives, and when a round is due ask
  * the signing app to write one record listing what this node holds of
  * what it was asked.
  *
@@ -15,8 +15,6 @@ import { appIdKey } from './dnas.mjs';
 import { isRunning } from './verify.mjs';
 import { answerListAsk, ask, markRound, newListAnswers, nextRound, readAsk, waitingCount } from './holder.mjs';
 
-/** One record of what is held, at most this often. */
-export const HOLD_EVERY_MS = 10 * 60 * 1000;
 const ORIGIN = 'flowsta-agent';
 const ZOME = 'signing';
 const GRANT_TAG = 'asks to hold';
